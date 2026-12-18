@@ -1,0 +1,13 @@
+# Godot 4
+.godot/
+*.translation
+
+# Local web export templates & builds
+.export_templates/
+builds/
+tools/cloudflared.exe
+export_presets.cfg.bak
+
+# OS / Editor
+.DS_Store
+Thumbs.db
