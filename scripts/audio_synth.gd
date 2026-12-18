@@ -140,7 +140,8 @@ func _fill_engine_buffer() -> void:
 	if _eng_buf.size() != frames:
 		_eng_buf.resize(frames)
 
-	var silent: bool = muted or get_tree().paused
+	var is_idle: bool = _target_throttle < 0.05 and _target_speed_kmh < 1.5 and not _target_drift
+	var silent: bool = muted or get_tree().paused or is_idle
 	if silent:
 		_eng_buf.fill(Vector2.ZERO)
 		pb.push_buffer(_eng_buf)

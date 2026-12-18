@@ -16,6 +16,8 @@ var money: int = 30
 var total_earned: int = 0
 var cargo: int = 0
 var total_deliveries: int = 0
+var town_power: float = 1.0
+var route_mail_amount: int = 0
 
 var active_vehicle_id: String = "hatchback"
 var vehicle_params: Dictionary = {}
@@ -36,7 +38,7 @@ var upgrade_levels: Dictionary = {
 }
 
 var city_improvements: Dictionary = {
-	"overpass": false,
+	"hillside": false,
 	"express_mail": false,
 	"stunt_ramps": false,
 }
@@ -193,12 +195,24 @@ func try_spend(cost: int) -> bool:
 	return true
 
 
+func get_mail_reward(is_express: bool = false) -> int:
+	return 25 if is_express else 10
+
+
+func get_route_completion_bonus(mail_count: int = -1) -> int:
+	var n: int = route_mail_amount if mail_count < 0 else mail_count
+	if n <= 0:
+		n = get_max_load()
+	return 15 * int(round(pow(float(n), town_power)))
+
+
 func refill_cargo() -> int:
 	var max_l: int = get_max_load()
 	var added: int = max_l - cargo
 	if added <= 0:
 		return 0
 	cargo = max_l
+	route_mail_amount = cargo
 	last_pickup_time = elapsed_time
 	trip_deliveries = 0
 	cargo_changed.emit(cargo, max_l)
@@ -207,7 +221,7 @@ func refill_cargo() -> int:
 
 func consume_one_cargo(is_express: bool = false) -> Dictionary:
 	if cargo <= 0:
-		return {"delivered": false, "payout": 0, "streak": 0, "split": 0.0}
+		return {"delivered": false, "payout": 0, "route_bonus": 0, "streak": 0, "split": 0.0}
 	cargo -= 1
 	total_deliveries += 1
 	trip_deliveries += 1
@@ -221,24 +235,24 @@ func consume_one_cargo(is_express: bool = false) -> Dictionary:
 		streak_count = 1
 	last_delivery_time = elapsed_time
 
-	var base_pay: float = 25.0
-	if city_improvements["express_mail"]:
-		base_pay *= 1.4
-	if is_express:
-		base_pay *= 2.5
-	var streak_bonus: float = minf(float(streak_count - 1) * 0.15, 1.2)
-	var payout: int = int(round(base_pay * (1.0 + streak_bonus)))
+	var payout: int = get_mail_reward(is_express)
+	var route_bonus: int = 0
 
-	if cargo == 0 and last_pickup_time > 0.0 and trip_deliveries >= 3:
-		var trip_time: float = elapsed_time - last_pickup_time
-		if trip_time < best_trip_time:
-			best_trip_time = trip_time
+	if cargo == 0:
+		if route_mail_amount > 0:
+			route_bonus = get_route_completion_bonus(route_mail_amount)
+			route_mail_amount = 0
+		if last_pickup_time > 0.0 and trip_deliveries >= 3:
+			var trip_time: float = elapsed_time - last_pickup_time
+			if trip_time < best_trip_time:
+				best_trip_time = trip_time
 
 	cargo_changed.emit(cargo, get_max_load())
-	add_money(payout, true)
+	add_money(payout + route_bonus, true)
 	return {
 		"delivered": true,
 		"payout": payout,
+		"route_bonus": route_bonus,
 		"streak": streak_count,
 		"split": split,
 	}
@@ -298,6 +312,8 @@ func try_buy_city_improvement(improvement_id: String) -> bool:
 	if not try_spend(cost):
 		return false
 	city_improvements[improvement_id] = true
+	if improvement_id == "hillside":
+		town_power += 0.2
 	city_improved.emit(improvement_id)
 	notification_pushed.emit("CITY UPGRADE: %s!" % cfg["name"], cfg["color"])
 	stats_updated.emit()

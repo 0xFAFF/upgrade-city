@@ -14,6 +14,8 @@ var _records_label: Label
 var _streak_label: Label
 var _cargo_label: Label
 var _cargo_bar: ProgressBar
+var _objective_label: Label
+var _rewards_label: Label
 var _speed_label: Label
 var _gear_label: Label
 var _rpm_bar: ProgressBar
@@ -30,6 +32,7 @@ func setup(p_car: CarController) -> void:
 	GameState.money_changed.connect(_on_money_changed)
 	GameState.cargo_changed.connect(_on_cargo_changed)
 	GameState.vehicle_changed.connect(_on_vehicle_changed)
+	GameState.city_improved.connect(func(_id: String) -> void: _refresh_static_labels())
 	GameState.notification_pushed.connect(func(txt: String, col: Color) -> void: push_popup(txt, col))
 	GameState.waypoint_changed.connect(_on_waypoint_changed)
 	car.flipped_state_changed.connect(func(fl: bool) -> void: _flipped_panel.visible = fl)
@@ -123,28 +126,35 @@ func _build_ui() -> void:
 	fl_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_flipped_panel.add_child(fl_lbl)
 
-	# --- TOP-RIGHT: Cargo & Vehicle Info ---
+	# --- TOP-RIGHT: Cargo & Objective Info ---
 	var tr_panel := _make_panel(Color(0.07, 0.09, 0.14, 0.78), Color(0.28, 0.72, 1.0, 0.65))
 	tr_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	tr_panel.position = Vector2(-276, 18)
-	tr_panel.custom_minimum_size = Vector2(256, 0)
+	tr_panel.position = Vector2(-316, 18)
+	tr_panel.custom_minimum_size = Vector2(296, 0)
 	root.add_child(tr_panel)
 
 	var tr_box := VBoxContainer.new()
-	tr_box.add_theme_constant_override("separation", 5)
+	tr_box.add_theme_constant_override("separation", 4)
 	tr_panel.add_child(tr_box)
 
-	_vehicle_label = _make_label("Mail Hatchback", 16, Color(0.68, 0.90, 1.0))
+	_vehicle_label = _make_label("Mail Hatchback", 15, Color(0.68, 0.90, 1.0))
 	tr_box.add_child(_vehicle_label)
 
-	_cargo_label = _make_label("MAIL CARGO: 5 / 5", 19, Color.WHITE)
+	_cargo_label = _make_label("Mail Cargo: 3 / 3", 19, Color.WHITE)
 	tr_box.add_child(_cargo_label)
 
 	_cargo_bar = ProgressBar.new()
-	_cargo_bar.custom_minimum_size = Vector2(230, 16)
+	_cargo_bar.custom_minimum_size = Vector2(270, 14)
 	_cargo_bar.show_percentage = false
 	_style_bar(_cargo_bar, Color(0.22, 0.74, 1.0))
 	tr_box.add_child(_cargo_bar)
+
+	_objective_label = _make_label("Deliver mail to houses. Complete the mail route for a bonus.", 13, Color(0.84, 0.90, 0.96))
+	_objective_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tr_box.add_child(_objective_label)
+
+	_rewards_label = _make_label("Reward per mail: $10\nReward for completing route: $45", 13, Color(0.45, 0.96, 0.62))
+	tr_box.add_child(_rewards_label)
 
 	# --- BOTTOM-RIGHT: Trackmania Speedometer, Gear & RPM ---
 	var br_panel := _make_panel(Color(0.07, 0.09, 0.14, 0.82), Color(1.0, 0.74, 0.18, 0.70))
@@ -191,17 +201,17 @@ func _build_ui() -> void:
 
 	var radar_panel := _make_panel(Color(0.06, 0.08, 0.13, 0.82), Color(0.40, 0.55, 0.75, 0.65))
 	radar_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	radar_panel.custom_minimum_size = Vector2(156, 204)
+	radar_panel.custom_minimum_size = Vector2(226, 200)
 	bl_box.add_child(radar_panel)
 
 	_minimap = MiniRadar.new()
-	_minimap.custom_minimum_size = Vector2(132, 184)
+	_minimap.custom_minimum_size = Vector2(202, 180)
 	_minimap.set("car", car)
 	radar_panel.add_child(_minimap)
 
 	var hint_lbl := _make_label(
-		"WASD Drive | SPACE Drift | M/TAB Map | T Tune Car | R Flip | C Cam | Q Rear",
-		13,
+		"WASD/Stick Drive | RT/LT Gas/Brake | SPACE/A Drift | M/Start Map | T Tune | R/Y Flip | C/X Cam | Q/LB Rear",
+		12,
 		Color(0.84, 0.90, 0.96, 0.92)
 	)
 	bl_box.add_child(hint_lbl)
@@ -244,10 +254,19 @@ func _on_waypoint_changed(pos: Vector3, label: String, color: Color) -> void:
 func _refresh_static_labels() -> void:
 	_money_label.text = "$%d" % GameState.money
 	var mx: int = GameState.get_max_load()
-	_cargo_label.text = "MAIL CARGO: %d / %d" % [GameState.cargo, mx]
+	_cargo_label.text = "Mail Cargo: %d / %d" % [GameState.cargo, mx]
 	_cargo_bar.max_value = float(mx)
 	_cargo_bar.value = float(GameState.cargo)
-	_vehicle_label.text = "%s  (Lv.%d total)" % [GameState.get_vehicle_cfg()["name"], _total_upgrade_levels()]
+	_vehicle_label.text = "%s  |  Town Power: %.1f" % [GameState.get_vehicle_cfg()["name"], GameState.town_power]
+	if GameState.cargo > 0:
+		_objective_label.text = "Deliver mail to houses. Complete the mail route for a bonus."
+	else:
+		_objective_label.text = "Route done! Drive through Post Office to load more mail."
+	var route_bonus: int = GameState.get_route_completion_bonus()
+	_rewards_label.text = "Reward per mail: $%d\nReward for completing route: $%d" % [
+		GameState.get_mail_reward(false),
+		route_bonus,
+	]
 
 
 func _total_upgrade_levels() -> int:
@@ -330,31 +349,39 @@ class MiniRadar extends Control:
 		# Terraced hillside tint (north section)
 		var hill_tl := _w2m(Vector3(TownBuilder.WORLD_MIN_X, 0.0, TownBuilder.WORLD_MIN_Z), sz)
 		var hill_br := _w2m(Vector3(TownBuilder.WORLD_MAX_X, 0.0, -104.0), sz)
-		draw_rect(Rect2(hill_tl, hill_br - hill_tl), Color(0.18, 0.30, 0.20))
+		var hill_built: bool = bool(GameState.city_improvements["hillside"])
+		draw_rect(Rect2(hill_tl, hill_br - hill_tl), Color(0.18, 0.30, 0.20) if hill_built else Color(0.10, 0.14, 0.12))
 
-		# Draw 5x5 town road lines
+		# Draw 5 North-South avenues and 5 East-West streets (breaking z=48 across City Hall!)
 		var z_top := _w2m(Vector3(0.0, 0.0, -104.0), sz).y
 		var z_bot := _w2m(Vector3(0.0, 0.0, TownBuilder.WORLD_MAX_Z), sz).y
-		for r in TownBuilder.ROAD_LINES:
-			var rx := _w2m(Vector3(r, 0.0, 0.0), sz).x
-			var rz := _w2m(Vector3(0.0, 0.0, r), sz).y
-			draw_line(Vector2(rx, z_top), Vector2(rx, z_bot), Color(0.24, 0.27, 0.32), 6.0)
-			draw_line(Vector2(0.0, rz), Vector2(sz.x, rz), Color(0.24, 0.27, 0.32), 6.0)
+		for rx_w in TownBuilder.ROAD_X:
+			var rx := _w2m(Vector3(rx_w, 0.0, 0.0), sz).x
+			draw_line(Vector2(rx, z_top), Vector2(rx, z_bot), Color(0.24, 0.27, 0.32), 5.0)
+		for rz_w in TownBuilder.ROAD_Z:
+			var rz := _w2m(Vector3(0.0, 0.0, rz_w), sz).y
+			if is_equal_approx(rz_w, 48.0):
+				var gap_l := _w2m(Vector3(8.0, 0.0, 48.0), sz).x
+				var gap_r := _w2m(Vector3(72.0, 0.0, 48.0), sz).x
+				draw_line(Vector2(0.0, rz), Vector2(gap_l, rz), Color(0.24, 0.27, 0.32), 5.0)
+				draw_line(Vector2(gap_r, rz), Vector2(sz.x, rz), Color(0.24, 0.27, 0.32), 5.0)
+			else:
+				draw_line(Vector2(0.0, rz), Vector2(sz.x, rz), Color(0.24, 0.27, 0.32), 5.0)
 
-		# Hillside terrace roads & ramps
-		for hz in [-133.0, -169.0]:
-			var hy := _w2m(Vector3(0.0, 0.0, hz), sz).y
-			draw_line(Vector2(2.0, hy), Vector2(sz.x - 2.0, hy), Color(0.32, 0.36, 0.42), 5.0)
-		for rx in [-48.0, 48.0]:
-			draw_line(_w2m(Vector3(rx, 0.0, -96.0), sz), _w2m(Vector3(rx, 0.0, -133.0), sz), Color(0.32, 0.36, 0.42), 4.5)
-		for rx in [-84.0, 0.0, 84.0]:
-			draw_line(_w2m(Vector3(rx, 0.0, -133.0), sz), _w2m(Vector3(rx, 0.0, -169.0), sz), Color(0.38, 0.42, 0.48), 4.5)
+		# 2-block City Hall campus highlight
+		var ch_tl := _w2m(Vector3(8.0, 0.0, 8.0), sz)
+		var ch_br := _w2m(Vector3(72.0, 0.0, 88.0), sz)
+		draw_rect(Rect2(ch_tl, ch_br - ch_tl), Color(0.38, 0.35, 0.22))
 
-		# Overpass highlight if built
-		if bool(GameState.city_improvements["overpass"]):
-			var p1 := _w2m(Vector3(-86.0, 0.0, 0.0), sz)
-			var p2 := _w2m(Vector3(86.0, 0.0, 0.0), sz)
-			draw_line(p1, p2, Color(0.25, 0.78, 1.0), 4.5)
+		# Hillside terrace roads & ramps (once unlocked at City Hall)
+		if hill_built:
+			for hz in [-133.0, -169.0]:
+				var hy := _w2m(Vector3(0.0, 0.0, hz), sz).y
+				draw_line(Vector2(2.0, hy), Vector2(sz.x - 2.0, hy), Color(0.32, 0.36, 0.42), 4.5)
+			for rx in [-80.0, 80.0]:
+				draw_line(_w2m(Vector3(rx, 0.0, -96.0), sz), _w2m(Vector3(rx, 0.0, -133.0), sz), Color(0.32, 0.36, 0.42), 4.0)
+			for rx in [-120.0, 0.0, 120.0]:
+				draw_line(_w2m(Vector3(rx, 0.0, -133.0), sz), _w2m(Vector3(rx, 0.0, -169.0), sz), Color(0.38, 0.42, 0.48), 4.0)
 
 		# Post Office blue square
 		var po := _w2m(GameState.post_office_pos, sz)

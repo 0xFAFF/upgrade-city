@@ -35,6 +35,7 @@ var _waypoint_arrow: Node3D
 var _waypoint_arrow_mat: StandardMaterial3D
 var _prev_flipped: bool = false
 var _shift_cooldown: float = 0.0
+var _shift_recovery: float = 1.0
 var _pending_reset: String = ""
 var _rear_grip_scale: float = 1.0
 
@@ -494,6 +495,10 @@ func _physics_process(delta: float) -> void:
 	var grip_lerp_rate: float = 10.0 if target_rear_grip < _rear_grip_scale else 6.0
 	_rear_grip_scale = move_toward(_rear_grip_scale, target_rear_grip, grip_lerp_rate * delta)
 
+	# Recover acceleration smoothly over time after an upshift
+	_shift_recovery = move_toward(_shift_recovery, 1.0, delta / 0.72)
+	var shift_torque_mult: float = lerpf(0.22, 1.0, _shift_recovery)
+
 	for i in range(4):
 		if not hit_flags[i]:
 			continue
@@ -550,7 +555,7 @@ func _physics_process(delta: float) -> void:
 				drive_accel = eff_accel * 1.9 * throttle_in
 			elif forward_speed < boosted_cap:
 				var headroom: float = clampf(1.0 - (forward_speed / boosted_cap) * 0.55, 0.25, 1.0)
-				drive_accel = eff_accel * headroom * throttle_in
+				drive_accel = eff_accel * headroom * shift_torque_mult * throttle_in
 		elif brake_in > 0.05:
 			if forward_speed > 1.5:
 				drive_accel = -eff_accel * 1.85 * brake_in
@@ -596,6 +601,7 @@ func _physics_process(delta: float) -> void:
 			if raw_rpm > 0.95 and current_gear < max_gears and throttle_in > 0.1:
 				current_gear += 1
 				_shift_cooldown = 0.55
+				_shift_recovery = 0.0 # Drop acceleration on upshift, recover smoothly over time
 				AudioSynth.play_gear_shift(current_gear)
 				raw_rpm = 0.42
 			elif raw_rpm < 0.18 and current_gear > 1:

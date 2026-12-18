@@ -201,34 +201,34 @@ const GARAGE_UPGRADE_ORDER: Array[String] = [
 ]
 
 const CITY_IMPROVEMENTS: Dictionary = {
-	"overpass": {
-		"id": "overpass",
-		"name": "Cross-Town Overpass",
-		"short": "OVERPASS",
-		"desc": "Builds an elevated express bridge cutting across downtown",
+	"hillside": {
+		"id": "hillside",
+		"name": "Hillside Terrace Expansion",
+		"short": "HILLSIDE",
+		"desc": "Builds North Hillside terraces (+10 houses, stunt ramp) & +0.2 Town Power",
 		"cost": 220,
-		"color": Color(0.24, 0.72, 0.96),
+		"color": Color(0.28, 0.86, 0.48),
 	},
 	"express_mail": {
 		"id": "express_mail",
 		"name": "Express Mail Hub",
 		"short": "EXPRESS",
-		"desc": "+40% mail payouts & unlocks Gold Priority dropoffs (2.5x $$)",
+		"desc": "Unlocks Gold Priority dropoffs (2.5x per-mail payout)",
 		"cost": 480,
-		"color": Color(0.22, 0.86, 0.52),
+		"color": Color(0.98, 0.80, 0.22),
 	},
 	"stunt_ramps": {
 		"id": "stunt_ramps",
 		"name": "Stunt Jump Rings",
 		"short": "STUNTS",
-		"desc": "Adds launch ramps & golden air rings ($35 bonus per jump)",
+		"desc": "Adds outer-avenue launch ramps & golden air rings ($35 bonus)",
 		"cost": 650,
 		"color": Color(0.96, 0.36, 0.68),
 	},
 }
 
 const CITY_IMPROVEMENT_ORDER: Array[String] = [
-	"overpass", "express_mail", "stunt_ramps"
+	"hillside", "express_mail", "stunt_ramps"
 ]
 
 static func get_upgrade_cost(upgrade_id: String, current_level: int) -> int:

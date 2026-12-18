@@ -90,14 +90,18 @@ func _on_zone_triggered(zone: DriveThruZone, triggering_car: CarController) -> v
 			var res: Dictionary = GameState.consume_one_cargo(zone.is_express)
 			if bool(res["delivered"]):
 				var payout: int = int(res["payout"])
+				var route_bonus: int = int(res["route_bonus"])
 				var streak: int = int(res["streak"])
 				AudioSynth.play_delivery(streak, zone.is_express)
 				_launch_mail_parcel(triggering_car.global_position, zone)
 
 				var prefix: String = "GOLD EXPRESS " if zone.is_express else ""
-				var streak_txt: String = " (x%d STREAK!)" % streak if streak >= 2 else ""
 				var col: Color = Color(1.0, 0.88, 0.25) if zone.is_express else Color(0.35, 1.0, 0.55)
-				popup_spawned.emit("%s+$%d%s" % [prefix, payout, streak_txt], col)
+				popup_spawned.emit("%s+$%d" % [prefix, payout], col)
+
+				if route_bonus > 0:
+					AudioSynth.play_upgrade()
+					popup_spawned.emit("ROUTE COMPLETE! +$%d BONUS" % route_bonus, Color(1.0, 0.88, 0.24))
 
 				# Deactivate this house — new destinations only spawn when picking up more mail
 				zone.set_zone_active(false)

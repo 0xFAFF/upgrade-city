@@ -27,7 +27,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("toggle_map"):
 		toggle()
 		get_viewport().set_input_as_handled()
-	elif is_open and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+	elif is_open and (
+		(event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE)
+		or (event is InputEventJoypadButton and event.pressed and event.button_index == JOY_BUTTON_B)
+	):
 		set_open(false)
 		get_viewport().set_input_as_handled()
 
@@ -94,7 +97,7 @@ func _build_ui() -> void:
 
 	# Subtitle notice explaining drive-thru-only mechanic
 	var sub := Label.new()
-	sub.text = "All upgrades are DRIVE-THRU ONLY in the world. Click any pad on the map or sidebar to pin a 3D Waypoint!"
+	sub.text = "Drive-thru an upgrade station to purchase. Click on an upgrade or a location to set a waypoint."
 	sub.add_theme_font_size_override("font_size", 15)
 	sub.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94))
 	outer.add_child(sub)
@@ -349,40 +352,63 @@ class TownMapCanvas extends Control:
 		# Full world green backdrop
 		draw_rect(Rect2(origin, map_size), Color(0.15, 0.30, 0.18))
 
-		# Terraced hillside backdrop (lighter elevated green tiers)
+		# Terraced hillside backdrop (locked until purchased at City Hall)
+		var hill_built: bool = bool(GameState.city_improvements["hillside"])
 		var t1_tl := _w2s(Vector3(TownBuilder.WORLD_MIN_X, 0.0, -151.0), origin, scale_f)
 		var t1_br := _w2s(Vector3(TownBuilder.WORLD_MAX_X, 0.0, -104.0), origin, scale_f)
-		draw_rect(Rect2(t1_tl, t1_br - t1_tl), Color(0.20, 0.36, 0.22))
 		var t2_tl := _w2s(Vector3(TownBuilder.WORLD_MIN_X, 0.0, TownBuilder.WORLD_MIN_Z), origin, scale_f)
 		var t2_br := _w2s(Vector3(TownBuilder.WORLD_MAX_X, 0.0, -151.0), origin, scale_f)
-		draw_rect(Rect2(t2_tl, t2_br - t2_tl), Color(0.25, 0.42, 0.26))
-		draw_string(font, _w2s(Vector3(-34.0, 0.0, -182.0), origin, scale_f), "HILLSIDE TERRACES", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.88, 0.96, 0.88, 0.8))
+		if hill_built:
+			draw_rect(Rect2(t1_tl, t1_br - t1_tl), Color(0.20, 0.36, 0.22))
+			draw_rect(Rect2(t2_tl, t2_br - t2_tl), Color(0.25, 0.42, 0.26))
+			draw_string(font, _w2s(Vector3(-42.0, 0.0, -182.0), origin, scale_f), "HILLSIDE TERRACES", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.88, 0.96, 0.88, 0.85))
+		else:
+			draw_rect(Rect2(t2_tl, t1_br - t2_tl), Color(0.11, 0.16, 0.14))
+			draw_string(font, _w2s(Vector3(-68.0, 0.0, -148.0), origin, scale_f), "HILLSIDE EXPANSION (LOCKED - CITY HALL)", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.70, 0.76, 0.74, 0.72))
 
-		# 5x5 flat town street grid
+		# 5 North-South avenues & 5 East-West streets (breaking z=48 across City Hall!)
 		var road_px: float = TownBuilder.ROAD_WIDTH * scale_f
 		var town_top_y: float = _w2s(Vector3(0.0, 0.0, -104.0), origin, scale_f).y
 		var town_bot_y: float = _w2s(Vector3(0.0, 0.0, TownBuilder.WORLD_MAX_Z), origin, scale_f).y
-		for r in TownBuilder.ROAD_LINES:
-			var rx: float = _w2s(Vector3(r, 0.0, 0.0), origin, scale_f).x
-			var rz: float = _w2s(Vector3(0.0, 0.0, r), origin, scale_f).y
+		for rx_w in TownBuilder.ROAD_X:
+			var rx: float = _w2s(Vector3(rx_w, 0.0, 0.0), origin, scale_f).x
 			draw_line(Vector2(rx, town_top_y), Vector2(rx, town_bot_y), Color(0.22, 0.25, 0.30), road_px)
-			draw_line(Vector2(origin.x, rz), Vector2(origin.x + map_size.x, rz), Color(0.22, 0.25, 0.30), road_px)
+		for rz_w in TownBuilder.ROAD_Z:
+			var rz: float = _w2s(Vector3(0.0, 0.0, rz_w), origin, scale_f).y
+			if is_equal_approx(rz_w, 48.0):
+				var gap_l: float = _w2s(Vector3(8.0, 0.0, 48.0), origin, scale_f).x
+				var gap_r: float = _w2s(Vector3(72.0, 0.0, 48.0), origin, scale_f).x
+				draw_line(Vector2(origin.x, rz), Vector2(gap_l, rz), Color(0.22, 0.25, 0.30), road_px)
+				draw_line(Vector2(gap_r, rz), Vector2(origin.x + map_size.x, rz), Color(0.22, 0.25, 0.30), road_px)
+			else:
+				draw_line(Vector2(origin.x, rz), Vector2(origin.x + map_size.x, rz), Color(0.22, 0.25, 0.30), road_px)
 
-		# Hillside terrace roads & ramps
-		var hill_road_px: float = 14.0 * scale_f
-		for hz in [-133.0, -169.0]:
-			var hy: float = _w2s(Vector3(0.0, 0.0, hz), origin, scale_f).y
-			draw_line(Vector2(origin.x + 3.0, hy), Vector2(origin.x + map_size.x - 3.0, hy), Color(0.28, 0.31, 0.37), hill_road_px)
-		for rx in [-48.0, 48.0]:
-			draw_line(_w2s(Vector3(rx, 0.0, -96.0), origin, scale_f), _w2s(Vector3(rx, 0.0, -133.0), origin, scale_f), Color(0.30, 0.34, 0.40), hill_road_px)
-		for rx in [-84.0, 0.0, 84.0]:
-			draw_line(_w2s(Vector3(rx, 0.0, -133.0), origin, scale_f), _w2s(Vector3(rx, 0.0, -169.0), origin, scale_f), Color(0.34, 0.38, 0.45), hill_road_px)
+		# Hillside terrace roads & ramps (once unlocked)
+		if hill_built:
+			var hill_road_px: float = 14.0 * scale_f
+			for hz in [-133.0, -169.0]:
+				var hy: float = _w2s(Vector3(0.0, 0.0, hz), origin, scale_f).y
+				draw_line(Vector2(origin.x + 3.0, hy), Vector2(origin.x + map_size.x - 3.0, hy), Color(0.28, 0.31, 0.37), hill_road_px)
+			for rx in [-80.0, 80.0]:
+				draw_line(_w2s(Vector3(rx, 0.0, -96.0), origin, scale_f), _w2s(Vector3(rx, 0.0, -133.0), origin, scale_f), Color(0.30, 0.34, 0.40), hill_road_px)
+			for rx in [-120.0, 0.0, 120.0]:
+				draw_line(_w2s(Vector3(rx, 0.0, -133.0), origin, scale_f), _w2s(Vector3(rx, 0.0, -169.0), origin, scale_f), Color(0.34, 0.38, 0.45), hill_road_px)
 
-		# 4x4 block pads & landmark labels
-		var blk_px: float = TownBuilder.BLOCK_SIZE * scale_f
+		# Rectangular 4x4 block pads & landmark labels (with 2-block City Hall campus!)
+		var blk_px_x: float = TownBuilder.BLOCK_SIZE_X * scale_f
+		var blk_px_z: float = TownBuilder.BLOCK_SIZE_Z * scale_f
 		for gx in range(4):
 			for gz in range(4):
-				var wpos := Vector3(TownBuilder.BLOCK_CENTERS[gx], 0.0, TownBuilder.BLOCK_CENTERS[gz])
+				if gx == 2 and gz == 3:
+					continue
+				if gx == 2 and gz == 2:
+					var ch_tl := _w2s(Vector3(8.0, 0.0, 8.0), origin, scale_f)
+					var ch_br := _w2s(Vector3(72.0, 0.0, 88.0), origin, scale_f)
+					draw_rect(Rect2(ch_tl, ch_br - ch_tl), Color(0.36, 0.34, 0.22))
+					var ch_c := (ch_tl + ch_br) * 0.5
+					draw_string(font, ch_c + Vector2(-34.0, 4.0), "CITY HALL", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1.0, 0.94, 0.55))
+					continue
+				var wpos := Vector3(TownBuilder.BLOCK_CENTERS_X[gx], 0.0, TownBuilder.BLOCK_CENTERS_Z[gz])
 				var sp := _w2s(wpos, origin, scale_f)
 				var col := Color(0.20, 0.36, 0.24)
 				var btitle: String = ""
@@ -395,19 +421,9 @@ class TownMapCanvas extends Control:
 				elif gx == 1 and gz == 2:
 					col = Color(0.14, 0.38, 0.46)
 					btitle = "DEALERSHIP"
-				elif gx == 2 and gz == 2:
-					col = Color(0.36, 0.34, 0.22)
-					btitle = "CITY HALL"
-				draw_rect(Rect2(sp - Vector2(blk_px, blk_px) * 0.5, Vector2(blk_px, blk_px)), col)
+				draw_rect(Rect2(sp - Vector2(blk_px_x, blk_px_z) * 0.5, Vector2(blk_px_x, blk_px_z)), col)
 				if not btitle.is_empty():
-					draw_string(font, sp + Vector2(-blk_px * 0.44, 4.0), btitle, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 1.0, 1.0, 0.78))
-
-		# Overpass highway overlay
-		if bool(GameState.city_improvements["overpass"]):
-			var p1 := _w2s(Vector3(-86.0, 0.0, 0.0), origin, scale_f)
-			var p2 := _w2s(Vector3(86.0, 0.0, 0.0), origin, scale_f)
-			draw_line(p1, p2, Color(0.26, 0.78, 1.0), 9.0)
-			draw_string(font, (p1 + p2) * 0.5 + Vector2(-34, -8), "OVERPASS", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.75, 0.95, 1.0))
+					draw_string(font, sp + Vector2(-blk_px_x * 0.36, 4.0), btitle, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 1.0, 1.0, 0.78))
 
 		# All registered drive-thru pads (Post Office, Upgrades, Vehicles, City Hall)
 		for z in GameState.map_zones:
