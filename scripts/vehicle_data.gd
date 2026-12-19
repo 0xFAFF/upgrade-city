@@ -20,6 +20,7 @@ const VEHICLES: Dictionary = {
 		"power": 1.0,              # resists cargo slowdown
 		"mass": 1150.0,
 		"com_height": -0.22,       # low & planted
+		"com_z": -0.15,            # negative = forward, positive = rear
 		"cargo_com_rise": 0.015,   # subtle CoM rise per cargo unit
 		"grip_force_y": -0.28,     # tiny roll lever arm -> crisp cornering, won't flip on flat turns
 		"chassis_size": Vector3(1.85, 0.72, 3.8),
@@ -34,11 +35,17 @@ const VEHICLES: Dictionary = {
 		"spring_damping": 5200.0,
 		"anti_roll": 0.58,
 		"max_gears": 4,
-		"max_steer_low": 32.0,
-		"max_steer_high": 10.0,
+		"max_steer_low": 50.0,
+		"max_steer_high": 20.0,
 		"steer_rate_low": 5.8,
 		"steer_rate_high": 2.4,
-		"drift_rear_grip": 0.32,
+		"static_friction": 1.25,
+		"dynamic_friction": 0.72,
+		"rear_throttle_slip": 0.20,
+		"breakaway_angle": 31.0,
+		"regrip_angle": 24.0,
+		"breakaway_lat_speed": 14.5,
+		"regrip_lat_speed": 6.5,
 		"yaw_assist": 0.0,
 	},
 	"truck": {
@@ -52,10 +59,11 @@ const VEHICLES: Dictionary = {
 		"acceleration": 10.5,
 		"handling": 0.80,
 		"grip": 0.96,              # high enough to bite and tip!
-		"max_load": 14,
+		"max_load": 9,             # holds 9 mail or 4 stone (2 trucks = 8 stone)
 		"power": 1.85,             # hauls heavy loads easily
 		"mass": 2400.0,
 		"com_height": 0.16,        # heavy & leans hard — flips if you whip loaded corners recklessly
+		"com_z": 0.10,             # slightly rear-weighted cargo box
 		"cargo_com_rise": 0.012,   # loaded truck gets tippier
 		"grip_force_y": -0.22,     # realistic roll lever arm
 		"chassis_size": Vector3(2.25, 0.82, 5.2),
@@ -74,7 +82,13 @@ const VEHICLES: Dictionary = {
 		"max_steer_high": 9.0,
 		"steer_rate_low": 4.8,
 		"steer_rate_high": 2.0,
-		"drift_rear_grip": 0.38,
+		"static_friction": 1.15,
+		"dynamic_friction": 0.68,
+		"rear_throttle_slip": 0.38,
+		"breakaway_angle": 17.0,
+		"regrip_angle": 9.0,
+		"breakaway_lat_speed": 11.0,
+		"regrip_lat_speed": 5.5,
 		"yaw_assist": 0.0,
 		"is_box_truck": true,
 	},
@@ -93,6 +107,7 @@ const VEHICLES: Dictionary = {
 		"power": 0.85,
 		"mass": 980.0,
 		"com_height": -0.30,       # glued to the road
+		"com_z": -0.10,            # balanced mid-front
 		"cargo_com_rise": 0.010,
 		"grip_force_y": -0.32,
 		"chassis_size": Vector3(1.96, 0.56, 4.15),
@@ -111,7 +126,13 @@ const VEHICLES: Dictionary = {
 		"max_steer_high": 11.0,
 		"steer_rate_low": 6.4,
 		"steer_rate_high": 2.8,
-		"drift_rear_grip": 0.28,
+		"static_friction": 1.45,
+		"dynamic_friction": 0.78,
+		"rear_throttle_slip": 0.50,
+		"breakaway_angle": 20.0,
+		"regrip_angle": 11.0,
+		"breakaway_lat_speed": 14.0,
+		"regrip_lat_speed": 7.0,
 		"yaw_assist": 0.0,
 		"has_spoiler": true,
 	},
@@ -170,15 +191,25 @@ const CAR_UPGRADES: Dictionary = {
 		"max_level": 5,
 		"color": Color(0.64, 0.40, 0.96),
 	},
-	"max_load": {
-		"id": "max_load",
-		"name": "Mail Capacity",
+	"mail_supply": {
+		"id": "mail_supply",
+		"name": "Post Office Mail Supply",
 		"short": "MAIL +",
-		"desc": "+1 mail per pickup (next to Post Office)",
+		"desc": "+1 available mail per pickup at Post Office",
 		"base_cost": 35,
 		"cost_scale": 1.55,
-		"max_level": 10,
-		"color": Color(0.20, 0.80, 0.44),
+		"max_level": 12,
+		"color": Color(0.20, 0.72, 0.98),
+	},
+	"max_load": {
+		"id": "max_load",
+		"name": "Max Car Load",
+		"short": "LOAD +",
+		"desc": "+1 car load capacity (more mail & stone)",
+		"base_cost": 45,
+		"cost_scale": 1.65,
+		"max_level": 8,
+		"color": Color(0.20, 0.84, 0.44),
 	},
 	"power": {
 		"id": "power",
@@ -193,20 +224,98 @@ const CAR_UPGRADES: Dictionary = {
 }
 
 const CAR_UPGRADE_ORDER: Array[String] = [
-	"max_load", "top_speed", "top_gear", "acceleration", "handling", "grip", "power"
+	"mail_supply", "max_load", "top_speed", "top_gear", "acceleration", "handling", "grip", "power"
 ]
 
 const GARAGE_UPGRADE_ORDER: Array[String] = [
-	"top_speed", "top_gear", "acceleration", "handling", "grip", "power"
+	"top_speed", "top_gear", "acceleration", "max_load", "handling", "grip", "power"
 ]
 
+const SURFACES: Dictionary = {
+	"asphalt": {
+		"name": "ASPHALT",
+		"grip_mult": 1.0,
+		"drag_mult": 0.0,
+		"slip_threshold_mult": 1.0,
+		"dust_color": Color(0.88, 0.90, 0.92),
+	},
+	"dirt": {
+		"name": "DIRT",
+		"grip_mult": 0.68,
+		"drag_mult": 0.04,
+		"slip_threshold_mult": 0.72,
+		"dust_color": Color(0.62, 0.46, 0.30),
+	},
+	"town_grass": {
+		"name": "TOWN GRASS",
+		"grip_mult": 0.72,
+		"drag_mult": 0.18,
+		"slip_threshold_mult": 0.58,
+		"dust_color": Color(0.36, 0.62, 0.32),
+	},
+	"wild_grass": {
+		"name": "WILD GRASS",
+		"grip_mult": 0.55,
+		"drag_mult": 0.38,
+		"slip_threshold_mult": 0.44,
+		"dust_color": Color(0.28, 0.50, 0.24),
+	},
+}
+
+const CARGO_TYPES: Dictionary = {
+	"mail": {
+		"id": "mail",
+		"name": "Mail",
+		"load_size": 1,
+		"weight_kg": 25.0,
+		"color": Color(0.86, 0.68, 0.44),
+	},
+	"stone": {
+		"id": "stone",
+		"name": "Stone",
+		"load_size": 2,
+		"weight_kg": 260.0,
+		"color": Color(0.56, 0.58, 0.62),
+	},
+	"pizza": {
+		"id": "pizza",
+		"name": "Hot Pizza",
+		"load_size": 1,
+		"weight_kg": 10.0,
+		"color": Color(0.96, 0.34, 0.22),
+	},
+}
+
+const TRAILER_COST: int = 10
+const TRAILER_MAX_LOAD: int = 6 # holds 6 mail or 3 stone (car 1 + trailer 3 = 4 stone -> 2 trips = 8)
+
 const CITY_IMPROVEMENTS: Dictionary = {
+	"town_level_2": {
+		"id": "town_level_2",
+		"name": "Town Level 2 (Pizza Parlor)",
+		"short": "TOWN LV.2",
+		"desc": "+1.0 Town Power & unlocks timed Pizza Deliveries",
+		"cost": 140,
+		"stone_cost": 2,
+		"color": Color(0.96, 0.36, 0.22),
+	},
+	"town_level_3": {
+		"id": "town_level_3",
+		"name": "Town Level 3 (Metropolis)",
+		"short": "TOWN LV.3",
+		"desc": "+1.0 Town Power (requires Town Lv.2)",
+		"cost": 320,
+		"stone_cost": 4,
+		"requires": "town_level_2",
+		"color": Color(0.98, 0.72, 0.16),
+	},
 	"hillside": {
 		"id": "hillside",
 		"name": "Hillside Terrace Expansion",
 		"short": "HILLSIDE",
 		"desc": "Builds North Hillside terraces (+10 houses, stunt ramp) & +0.2 Town Power",
-		"cost": 220,
+		"cost": 60,
+		"stone_cost": 8,
 		"color": Color(0.28, 0.86, 0.48),
 	},
 	"express_mail": {
@@ -214,7 +323,8 @@ const CITY_IMPROVEMENTS: Dictionary = {
 		"name": "Express Mail Hub",
 		"short": "EXPRESS",
 		"desc": "Unlocks Gold Priority dropoffs (2.5x per-mail payout)",
-		"cost": 480,
+		"cost": 120,
+		"stone_cost": 3,
 		"color": Color(0.98, 0.80, 0.22),
 	},
 	"stunt_ramps": {
@@ -222,13 +332,14 @@ const CITY_IMPROVEMENTS: Dictionary = {
 		"name": "Stunt Jump Rings",
 		"short": "STUNTS",
 		"desc": "Adds outer-avenue launch ramps & golden air rings ($35 bonus)",
-		"cost": 650,
+		"cost": 100,
+		"stone_cost": 1,
 		"color": Color(0.96, 0.36, 0.68),
 	},
 }
 
 const CITY_IMPROVEMENT_ORDER: Array[String] = [
-	"hillside", "express_mail", "stunt_ramps"
+	"town_level_2", "town_level_3", "hillside", "express_mail", "stunt_ramps"
 ]
 
 static func get_upgrade_cost(upgrade_id: String, current_level: int) -> int:

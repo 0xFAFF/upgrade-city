@@ -15,6 +15,7 @@ var cooldown_sec: float = 0.70
 var boost_direction: Vector3 = Vector3.FORWARD
 var boost_strength: float = 20.0
 var is_express: bool = false
+var is_pizza: bool = false
 var is_zone_active: bool = true
 
 var _cooldown: float = 0.0
@@ -54,14 +55,18 @@ func setup(params: Dictionary) -> void:
 	_build_visuals(bool(params.get("has_arch", false)), bool(params.get("has_beacon", true)))
 	body_entered.connect(_on_body_entered)
 
-	if zone_type in ["car_upgrade", "vehicle_bay", "city_upgrade"]:
+	if zone_type in ["car_upgrade", "vehicle_bay", "city_upgrade", "buy_trailer", "sell_trailer"]:
 		GameState.money_changed.connect(func(_m: int, _d: int) -> void: refresh_state())
 		GameState.upgrade_purchased.connect(func(_id: String, _lv: int) -> void: refresh_state())
 		GameState.vehicle_changed.connect(func(_vid: String) -> void: refresh_state())
+		GameState.trailer_changed.connect(func(_has: bool) -> void: refresh_state())
 		GameState.city_improved.connect(func(_cid: String) -> void: refresh_state())
-		refresh_state()
-	elif zone_type == "pickup":
+		GameState.construction_updated.connect(func(_cid: String) -> void: refresh_state())
 		GameState.cargo_changed.connect(func(_c: int, _mx: int) -> void: refresh_state())
+		refresh_state()
+	elif zone_type in ["pickup", "stone_pickup", "pizza_pickup"]:
+		GameState.cargo_changed.connect(func(_c: int, _mx: int) -> void: refresh_state())
+		GameState.trailer_changed.connect(func(_has: bool) -> void: refresh_state())
 		refresh_state()
 
 
@@ -204,30 +209,74 @@ func _add_strip(size: Vector3, pos: Vector3) -> void:
 	add_child(mi)
 
 
-func set_zone_active(active: bool, express_flag: bool = false) -> void:
+func set_zone_active(active: bool, express_flag: bool = false, pizza_flag: bool = false) -> void:
 	is_zone_active = active
 	is_express = express_flag
+	is_pizza = pizza_flag
 	visible = active
 	monitoring = active
 	if active and zone_type == "dropoff":
-		var col: Color = Color(1.0, 0.80, 0.15) if express_flag else Color(0.20, 0.92, 0.45)
-		_set_visual_color(col, 1.5 if express_flag else 1.1)
+		var col: Color = Color(1.0, 0.34, 0.16) if pizza_flag else (Color(1.0, 0.80, 0.15) if express_flag else Color(0.20, 0.92, 0.45))
+		_set_visual_color(col, 1.7 if pizza_flag else (1.5 if express_flag else 1.1))
 		if _label:
-			_label.text = "GOLD EXPRESS!\n2.5x PAYOUT" if express_flag else "DELIVER MAIL"
-			_label.modulate = Color(1.0, 0.92, 0.35) if express_flag else Color(0.75, 1.0, 0.82)
+			_label.text = "HOT PIZZA!\nDELIVER FAST!" if pizza_flag else ("GOLD EXPRESS!\n2.5x PAYOUT" if express_flag else "DELIVER MAIL")
+			_label.modulate = Color(1.0, 0.72, 0.40) if pizza_flag else (Color(1.0, 0.92, 0.35) if express_flag else Color(0.75, 1.0, 0.82))
 
 
 func refresh_state() -> void:
 	if zone_type == "pickup":
-		var cur: int = GameState.cargo
-		var mx: int = GameState.get_max_load()
+		var mx: int = GameState.get_max_units_for_type("mail")
+		var supply: int = GameState.get_available_mail_supply()
+		var cur: int = GameState.cargo if GameState.active_cargo_type == "mail" else 0
 		var need_mail: bool = cur < mx
 		_set_visual_color(Color(0.20, 0.65, 1.0), 1.4 if need_mail else 0.5)
 		if _beacon_mesh:
 			_beacon_mesh.visible = cur == 0
 		if _label:
-			_label.text = "POST OFFICE\nPICKUP MAIL (%d/%d)" % [cur, mx] if need_mail else "POST OFFICE\nCARGO FULL (%d/%d)" % [cur, mx]
+			_label.text = "POST OFFICE (Supply: %d)\nPICKUP MAIL (%d/%d)" % [supply, cur, mx] if need_mail else "POST OFFICE (Supply: %d)\nMAIL FULL (%d/%d)" % [supply, cur, mx]
 			_label.modulate = Color(0.65, 0.90, 1.0) if need_mail else Color(0.75, 0.82, 0.90)
+	elif zone_type == "pizza_pickup":
+		var on_pizza: bool = GameState.active_cargo_type == "pizza" and GameState.cargo > 0
+		_set_visual_color(Color(1.0, 0.36, 0.16), 0.7 if on_pizza else 1.5)
+		if _beacon_mesh:
+			_beacon_mesh.visible = not on_pizza
+		if _label:
+			_label.text = "PIZZA PARLOR\nORDER IN PROGRESS" if on_pizza else "PIZZA PARLOR\nHOT PIZZA DELIVERY"
+			_label.modulate = Color(1.0, 0.82, 0.50) if not on_pizza else Color(0.85, 0.78, 0.72)
+	elif zone_type == "stone_pickup":
+		var mx: int = GameState.get_max_units_for_type("stone")
+		var cur: int = GameState.cargo if GameState.active_cargo_type == "stone" else 0
+		var need_stone: bool = cur < mx
+		_set_visual_color(Color(0.82, 0.72, 0.42), 1.3 if need_stone else 0.5)
+		if _beacon_mesh:
+			_beacon_mesh.visible = true
+		if _label:
+			_label.text = "STONE QUARRY\nPICKUP STONE (%d/%d)" % [cur, mx] if need_stone else "STONE QUARRY\nSTONE FULL (%d/%d)" % [cur, mx]
+			_label.modulate = Color(0.98, 0.92, 0.70) if need_stone else Color(0.78, 0.80, 0.84)
+	elif zone_type == "buy_trailer":
+		if GameState.has_trailer:
+			_set_visual_color(Color(0.32, 0.68, 0.88), 0.5)
+			if _beacon_mesh:
+				_beacon_mesh.visible = false
+			if _label:
+				_label.text = "FLATBED TRAILER\nATTACHED"
+				_label.modulate = Color(0.72, 0.92, 1.0)
+		else:
+			var afford: bool = GameState.can_afford(GameConfig.TRAILER_COST)
+			_set_visual_color(Color(0.24, 0.95, 0.48) if afford else Color(0.62, 0.65, 0.72), 1.5 if afford else 0.5)
+			if _beacon_mesh:
+				_beacon_mesh.visible = afford
+			if _label:
+				_label.text = "BUY TRAILER (+6 LOAD)\n$%d" % GameConfig.TRAILER_COST
+				_label.modulate = Color(0.55, 1.0, 0.68) if afford else Color(0.86, 0.88, 0.92)
+	elif zone_type == "sell_trailer":
+		var can_sell: bool = GameState.has_trailer
+		_set_visual_color(Color(0.98, 0.66, 0.20) if can_sell else Color(0.45, 0.48, 0.54), 1.3 if can_sell else 0.35)
+		if _beacon_mesh:
+			_beacon_mesh.visible = can_sell
+		if _label:
+			_label.text = "SELL TRAILER\n+$%d REFUND" % GameConfig.TRAILER_COST if can_sell else "SELL TRAILER\n(NO TRAILER)"
+			_label.modulate = Color(1.0, 0.88, 0.45) if can_sell else Color(0.74, 0.76, 0.80)
 	elif zone_type == "car_upgrade":
 		var cfg: Dictionary = GameConfig.CAR_UPGRADES[zone_id]
 		var lv: int = int(GameState.upgrade_levels[zone_id])
@@ -278,23 +327,42 @@ func refresh_state() -> void:
 				_label.modulate = Color(0.55, 1.0, 0.68) if afford else Color(1.0, 0.82, 0.70)
 	elif zone_type == "city_upgrade":
 		var cfg: Dictionary = GameConfig.CITY_IMPROVEMENTS[zone_id]
-		var built: bool = bool(GameState.city_improvements[zone_id])
-		if built:
+		var st: String = GameState.get_city_state(zone_id)
+		var stone_req: int = int(cfg["stone_cost"])
+		if st == "built":
 			_set_visual_color(Color(0.22, 0.82, 0.98), 0.45)
 			if _beacon_mesh:
 				_beacon_mesh.visible = false
 			if _label:
 				_label.text = "%s\nBUILT!" % cfg["short"]
 				_label.modulate = Color(0.70, 0.95, 1.0)
-		else:
-			var cost: int = int(cfg["cost"])
-			var afford: bool = GameState.can_afford(cost)
-			_set_visual_color(Color(1.0, 0.82, 0.16) if afford else Color(0.60, 0.62, 0.72), 1.7 if afford else 0.45)
+		elif st == "under_construction":
+			var have_stone: int = int(GameState.city_stone_delivered[zone_id])
+			var carrying_stone: bool = GameState.active_cargo_type == "stone" and GameState.cargo > 0
+			_set_visual_color(Color(0.98, 0.58, 0.14) if not carrying_stone else Color(0.28, 0.96, 0.48), 1.7)
 			if _beacon_mesh:
-				_beacon_mesh.visible = afford
+				_beacon_mesh.visible = true
 			if _label:
-				_label.text = "CITY: %s\n$%d" % [cfg["short"], cost]
-				_label.modulate = Color(1.0, 0.94, 0.48) if afford else Color(0.88, 0.90, 0.94)
+				_label.text = "BUILD %s\nSTONE: %d / %d" % [cfg["short"], have_stone, stone_req]
+				_label.modulate = Color(1.0, 0.90, 0.45)
+		else:
+			var req: String = str(cfg.get("requires", ""))
+			if not req.is_empty() and not bool(GameState.city_improvements.get(req, false)):
+				_set_visual_color(Color(0.40, 0.42, 0.48), 0.35)
+				if _beacon_mesh:
+					_beacon_mesh.visible = false
+				if _label:
+					_label.text = "%s\nLOCKED (REQUIRES LV.2)" % cfg["short"]
+					_label.modulate = Color(0.72, 0.74, 0.80)
+			else:
+				var cost: int = int(cfg["cost"])
+				var afford: bool = GameState.can_afford(cost)
+				_set_visual_color(Color(1.0, 0.82, 0.16) if afford else Color(0.60, 0.62, 0.72), 1.7 if afford else 0.45)
+				if _beacon_mesh:
+					_beacon_mesh.visible = afford
+				if _label:
+					_label.text = "CITY: %s\n$%d + %d STONE" % [cfg["short"], cost, stone_req]
+					_label.modulate = Color(1.0, 0.94, 0.48) if afford else Color(0.88, 0.90, 0.94)
 
 
 func _set_visual_color(col: Color, energy: float) -> void:

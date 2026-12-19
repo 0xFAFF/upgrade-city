@@ -7,23 +7,35 @@ extends Node3D
 
 signal zone_triggered(zone: DriveThruZone, car: CarController)
 
-const BLOCK_SIZE_X: float = 64.0
-const BLOCK_SIZE_Z: float = 32.0
-const ROAD_WIDTH: float = 16.0
-const ROAD_X: Array[float] = [-160.0, -80.0, 0.0, 80.0, 160.0]
-const ROAD_Z: Array[float] = [-96.0, -48.0, 0.0, 48.0, 96.0]
-const BLOCK_CENTERS_X: Array[float] = [-120.0, -40.0, 40.0, 120.0]
-const BLOCK_CENTERS_Z: Array[float] = [-72.0, -24.0, 24.0, 72.0]
-const WORLD_MIN_X: float = -172.0
-const WORLD_MAX_X: float = 172.0
-const WORLD_MIN_Z: float = -194.0
-const WORLD_MAX_Z: float = 108.0
+const BLOCK_SIZE_X: float = 96.0
+const BLOCK_SIZE_Z: float = 48.0
+const ROAD_WIDTH: float = 20.0
+const ROAD_X: Array[float] = [-232.0, -116.0, 0.0, 116.0, 232.0]
+const ROAD_Z: Array[float] = [-136.0, -68.0, 0.0, 68.0, 136.0]
+const BLOCK_CENTERS_X: Array[float] = [-174.0, -58.0, 58.0, 174.0]
+const BLOCK_CENTERS_Z: Array[float] = [-102.0, -34.0, 34.0, 102.0]
+const WORLD_MIN_X: float = -710.0
+const TOWN_MIN_X: float = -246.0
+const TOWN_MAX_X: float = 246.0
+const WORLD_MAX_X: float = 560.0
+const WORLD_MIN_Z: float = -262.0
+const WORLD_MAX_Z: float = 150.0
+
+const DIRT_ROAD_POINTS: Array[Vector2] = [
+	Vector2(-242.0, 0.0),
+	Vector2(-326.0, 0.0),
+	Vector2(-406.0, 72.0),
+	Vector2(-494.0, 38.0),
+	Vector2(-572.0, -72.0),
+	Vector2(-656.0, -34.0),
+]
 
 var house_dropoffs: Array[Dictionary] = [] # {zone: DriveThruZone, house_pos: Vector3, id: String}
 var post_office_zone: DriveThruZone
 
 var _hillside_root: Node3D
 var _north_guardrail_root: Node3D
+var _pizza_root: Node3D
 var _express_root: Node3D
 var _stunt_root: Node3D
 var _showroom_cars: Array[Node3D] = []
@@ -52,6 +64,8 @@ func _ready() -> void:
 	_rng.seed = 202604
 	_init_materials()
 	_build_ground_and_roads()
+	_build_drift_track()
+	_build_dirt_road_and_quarry()
 	_build_perimeter()
 	_build_all_blocks()
 	_build_clouds()
@@ -83,22 +97,22 @@ func _init_materials() -> void:
 
 
 func _build_ground_and_roads() -> void:
-	# Vast grass base beneath & outside the town
-	_add_static_box(self, Vector3(840.0, 1.0, 760.0), Vector3(0.0, -0.52, -40.0), _mat(Color(0.24, 0.52, 0.26), 0.94))
+	# Vast wild-grass base beneath & outside the entire 1.5x map
+	_add_static_box(self, Vector3(2200.0, 1.0, 1400.0), Vector3(-70.0, -0.52, -55.0), _mat(Color(0.24, 0.52, 0.26), 0.94), "wild_grass")
 
 	# Single flat drivable asphalt slab covering the entire rectangular 4x4 road grid (zero seams/bumps!)
-	var span_x: float = WORLD_MAX_X - WORLD_MIN_X
-	var span_z: float = WORLD_MAX_Z - (-108.0)
+	var span_x: float = TOWN_MAX_X - TOWN_MIN_X
+	var span_z: float = WORLD_MAX_Z - (-150.0)
 	_add_static_box(self, Vector3(span_x, 0.5, span_z), Vector3(0.0, -0.25, 0.0), _asphalt_mat)
 
 	# Dashed yellow centerlines along all 5 North-South avenues (ROAD_X)
-	var dash_step: float = 8.4
+	var dash_step: float = 9.5
 	for rx in ROAD_X:
-		var z_cur: float = -98.0
-		while z_cur <= 98.0:
+		var z_cur: float = -140.0
+		while z_cur <= 140.0:
 			var near_inter: bool = false
 			for rz in ROAD_Z:
-				if absf(z_cur - rz) < 9.0:
+				if absf(z_cur - rz) < 11.0:
 					near_inter = true
 					break
 			if not near_inter:
@@ -108,14 +122,14 @@ func _build_ground_and_roads() -> void:
 	# Dashed yellow centerlines along all 5 East-West streets (ROAD_Z) — broken across the 2-block City Hall!
 	var rot_90 := Basis(Vector3.UP, PI * 0.5)
 	for rz in ROAD_Z:
-		var x_cur: float = -162.0
-		while x_cur <= 162.0:
+		var x_cur: float = -236.0
+		while x_cur <= 236.0:
 			var near_inter: bool = false
 			for rx in ROAD_X:
-				if absf(x_cur - rx) < 9.0:
+				if absf(x_cur - rx) < 11.0:
 					near_inter = true
 					break
-			var inside_city_hall: bool = is_equal_approx(rz, 48.0) and x_cur > 4.0 and x_cur < 76.0
+			var inside_city_hall: bool = is_equal_approx(rz, 68.0) and x_cur > 6.0 and x_cur < 110.0
 			if not near_inter and not inside_city_hall:
 				_dash_xforms.append(Transform3D(rot_90, Vector3(x_cur, 0.02, rz)))
 			x_cur += dash_step
@@ -123,16 +137,16 @@ func _build_ground_and_roads() -> void:
 	# Crisp crosswalk stripes at intersections (skipping the closed road edges into City Hall)
 	for rx in ROAD_X:
 		for rz in ROAD_Z:
-			var closed_east: bool = is_equal_approx(rx, 0.0) and is_equal_approx(rz, 48.0)
-			var closed_west: bool = is_equal_approx(rx, 80.0) and is_equal_approx(rz, 48.0)
+			var closed_east: bool = is_equal_approx(rx, 0.0) and is_equal_approx(rz, 68.0)
+			var closed_west: bool = is_equal_approx(rx, 116.0) and is_equal_approx(rz, 68.0)
 			for s in range(-2, 3):
-				var off: float = float(s) * 2.3
-				_crosswalk_xforms.append(Transform3D(Basis.IDENTITY, Vector3(rx + off, 0.02, rz - 8.2)))
-				_crosswalk_xforms.append(Transform3D(Basis.IDENTITY, Vector3(rx + off, 0.02, rz + 8.2)))
+				var off: float = float(s) * 2.8
+				_crosswalk_xforms.append(Transform3D(Basis.IDENTITY, Vector3(rx + off, 0.02, rz - 10.2)))
+				_crosswalk_xforms.append(Transform3D(Basis.IDENTITY, Vector3(rx + off, 0.02, rz + 10.2)))
 				if not closed_west:
-					_crosswalk_xforms.append(Transform3D(rot_90, Vector3(rx - 8.2, 0.02, rz + off)))
+					_crosswalk_xforms.append(Transform3D(rot_90, Vector3(rx - 10.2, 0.02, rz + off)))
 				if not closed_east:
-					_crosswalk_xforms.append(Transform3D(rot_90, Vector3(rx + 8.2, 0.02, rz + off)))
+					_crosswalk_xforms.append(Transform3D(rot_90, Vector3(rx + 10.2, 0.02, rz + off)))
 
 
 func _build_terraced_hillside() -> void:
@@ -160,38 +174,38 @@ func _build_terraced_hillside() -> void:
 	var h_trunks: Array[Transform3D] = []
 	var h_crowns: Array[Transform3D] = []
 
-	# --- TIER 1: Ramps from town (y=0, z=-104) up to Terrace 1 (y=5.0, z=-126) ---
-	for rx in [-80.0, 80.0]:
-		_add_ramp_wedge(_hillside_root, 14.0, 22.0, 5.0, Vector3(rx, 0.0, -115.0), 0.0, _asphalt_mat)
-		_add_ramp_curbs(_hillside_root, 14.0, 22.0, 5.0, Vector3(rx, 0.0, -115.0), 0.0, rail_mat)
+	# --- TIER 1: Ramps from town (y=0, z=-146) up to Terrace 1 (y=6.0, z=-174) ---
+	for rx in [-116.0, 116.0]:
+		_add_ramp_wedge(_hillside_root, 16.0, 28.0, 6.0, Vector3(rx, 0.0, -160.0), 0.0, _asphalt_mat)
+		_add_ramp_curbs(_hillside_root, 16.0, 28.0, 6.0, Vector3(rx, 0.0, -160.0), 0.0, rail_mat)
 
 	# Terrace 1 grass overlook shelves & stone retaining walls between/outside the two ramps
-	var t1_shelves: Array[Array] = [[-171.0, -87.0], [-73.0, 73.0], [87.0, 171.0]]
+	var t1_shelves: Array[Array] = [[-245.0, -124.0], [-108.0, 108.0], [124.0, 245.0]]
 	for span in t1_shelves:
 		var x0: float = float(span[0])
 		var x1: float = float(span[1])
 		var w: float = x1 - x0
 		var cx: float = (x0 + x1) * 0.5
-		_add_static_box(_hillside_root, Vector3(w, 5.0, 20.0), Vector3(cx, 2.5, -116.0), stone_mat)
-		_add_mesh_box(_hillside_root, Vector3(w - 0.6, 0.14, 19.2), Vector3(cx, 5.07, -116.0), _grass_mat, false)
-		_add_static_box(_hillside_root, Vector3(w, 1.0, 0.8), Vector3(cx, 5.5, -106.4), rail_mat)
+		_add_static_box(_hillside_root, Vector3(w, 6.0, 26.0), Vector3(cx, 3.0, -161.0), stone_mat, "town_grass")
+		_add_mesh_box(_hillside_root, Vector3(w - 0.6, 0.14, 25.0), Vector3(cx, 6.07, -161.0), _grass_mat, false)
+		_add_static_box(_hillside_root, Vector3(w, 1.0, 0.8), Vector3(cx, 6.5, -148.4), rail_mat)
 
-	# Terrace 1 boulevard (y = 5.0, z = -126..-140, center z = -133)
-	_add_static_box(_hillside_root, Vector3(342.0, 5.0, 14.0), Vector3(0.0, 2.5, -133.0), _asphalt_mat)
-	var dash_x: float = -162.0
+	# Terrace 1 boulevard (y = 6.0, z = -174..-192, center z = -183)
+	_add_static_box(_hillside_root, Vector3(490.0, 6.0, 18.0), Vector3(0.0, 3.0, -183.0), _asphalt_mat)
+	var dash_x: float = -234.0
 	var rot_h := Basis(Vector3.UP, PI * 0.5)
-	while dash_x <= 162.0:
-		h_dashes.append(Transform3D(rot_h, Vector3(dash_x, 5.02, -133.0)))
-		dash_x += 8.4
+	while dash_x <= 234.0:
+		h_dashes.append(Transform3D(rot_h, Vector3(dash_x, 6.02, -183.0)))
+		dash_x += 9.5
 
 	# 5 Terraced houses on Tier 1 overlook shelves facing the Terrace 1 road
-	var t1_houses: Array[float] = [-130.0, -44.0, 0.0, 46.0, 130.0]
+	var t1_houses: Array[float] = [-186.0, -64.0, 0.0, 68.0, 186.0]
 	for idx in range(t1_houses.size()):
 		var hx: float = t1_houses[idx]
-		var hpos := Vector3(hx, 5.14, -116.5)
-		var ppos := Vector3(hx, 5.0, -129.5)
+		var hpos := Vector3(hx, 6.14, -161.5)
+		var ppos := Vector3(hx, 6.0, -178.5)
 		_build_low_poly_house(hpos, PI, wall_palette[idx % wall_palette.size()], roof_palette[idx % roof_palette.size()])
-		var tpos := Vector3(hx + (9.0 if idx % 2 == 0 else -9.0), 5.14, -116.0)
+		var tpos := Vector3(hx + (11.0 if idx % 2 == 0 else -11.0), 6.14, -161.0)
 		h_trunks.append(Transform3D(Basis.IDENTITY, tpos + Vector3(0.0, 0.95, 0.0)))
 		h_crowns.append(Transform3D(Basis.IDENTITY, tpos + Vector3(0.0, 3.1, 0.0)))
 
@@ -201,7 +215,7 @@ func _build_terraced_hillside() -> void:
 			"id": hid,
 			"title": "DELIVER MAIL",
 			"color": Color(0.20, 0.92, 0.45),
-			"size": Vector3(6.8, 4.2, 8.8),
+			"size": Vector3(7.5, 4.5, 9.5),
 			"cooldown": 0.40,
 			"has_arch": false,
 			"has_beacon": true,
@@ -214,31 +228,31 @@ func _build_terraced_hillside() -> void:
 			"pad_pos": ppos,
 		})
 
-	# --- TIER 2: Ramps from Terrace 1 (y=5.0, z=-140) up to Terrace 2 (y=10.0, z=-162) ---
-	for rx in [-120.0, 0.0, 120.0]:
-		_add_static_box(_hillside_root, Vector3(14.0, 5.0, 22.0), Vector3(rx, 2.5, -151.0), stone_mat)
-		_add_ramp_wedge(_hillside_root, 14.0, 22.0, 5.0, Vector3(rx, 5.0, -151.0), 0.0, _asphalt_mat)
-		_add_ramp_curbs(_hillside_root, 14.0, 22.0, 5.0, Vector3(rx, 5.0, -151.0), 0.0, rail_mat)
+	# --- TIER 2: Ramps from Terrace 1 (y=6.0, z=-192) up to Terrace 2 (y=12.0, z=-220) ---
+	for rx in [-174.0, 0.0, 174.0]:
+		_add_static_box(_hillside_root, Vector3(16.0, 6.0, 28.0), Vector3(rx, 3.0, -206.0), stone_mat)
+		_add_ramp_wedge(_hillside_root, 16.0, 28.0, 6.0, Vector3(rx, 6.0, -206.0), 0.0, _asphalt_mat)
+		_add_ramp_curbs(_hillside_root, 16.0, 28.0, 6.0, Vector3(rx, 6.0, -206.0), 0.0, rail_mat)
 
-	# Terrace 2 retaining embankment walls (leaving an open jump lip at x = 18..26 for the Hillside Stunt Ramp!)
-	var t2_walls: Array[Array] = [[-171.0, -127.0], [-113.0, -7.0], [7.0, 113.0], [127.0, 171.0]]
+	# Terrace 2 retaining embankment walls (leaving an open jump lip at x = 28..38 for the Hillside Stunt Ramp!)
+	var t2_walls: Array[Array] = [[-245.0, -182.0], [-166.0, -8.0], [8.0, 166.0], [182.0, 245.0]]
 	for span in t2_walls:
 		var x0: float = float(span[0])
 		var x1: float = float(span[1])
 		var w: float = x1 - x0
 		var cx: float = (x0 + x1) * 0.5
-		_add_static_box(_hillside_root, Vector3(w, 10.0, 22.0), Vector3(cx, 5.0, -151.0), stone_mat)
-		_add_mesh_box(_hillside_root, Vector3(w - 0.6, 0.14, 21.2), Vector3(cx, 10.07, -151.0), _grass_mat, false)
-		if x0 < 18.0 and x1 > 26.0:
-			_add_static_box(_hillside_root, Vector3(18.0 - x0, 1.0, 0.8), Vector3((x0 + 18.0) * 0.5, 10.5, -140.4), rail_mat)
-			_add_static_box(_hillside_root, Vector3(x1 - 26.0, 1.0, 0.8), Vector3((26.0 + x1) * 0.5, 10.5, -140.4), rail_mat)
+		_add_static_box(_hillside_root, Vector3(w, 12.0, 28.0), Vector3(cx, 6.0, -206.0), stone_mat, "town_grass")
+		_add_mesh_box(_hillside_root, Vector3(w - 0.6, 0.14, 27.0), Vector3(cx, 12.07, -206.0), _grass_mat, false)
+		if x0 < 28.0 and x1 > 38.0:
+			_add_static_box(_hillside_root, Vector3(28.0 - x0, 1.0, 0.8), Vector3((x0 + 28.0) * 0.5, 12.5, -192.4), rail_mat)
+			_add_static_box(_hillside_root, Vector3(x1 - 38.0, 1.0, 0.8), Vector3((38.0 + x1) * 0.5, 12.5, -192.4), rail_mat)
 		else:
-			_add_static_box(_hillside_root, Vector3(w, 1.0, 0.8), Vector3(cx, 10.5, -140.4), rail_mat)
+			_add_static_box(_hillside_root, Vector3(w, 1.0, 0.8), Vector3(cx, 12.5, -192.4), rail_mat)
 
-	# Hillside Overlook Stunt Ramp on Terrace 2 (x = 22, launching South over Terrace 1 into downtown!)
-	_add_ramp_wedge(_hillside_root, 7.2, 14.0, 3.2, Vector3(22.0, 10.0, -153.0), PI, ramp_mat)
+	# Hillside Overlook Stunt Ramp on Terrace 2 (x = 33, launching South over Terrace 1 into downtown!)
+	_add_ramp_wedge(_hillside_root, 8.0, 16.0, 3.6, Vector3(33.0, 12.0, -208.0), PI, ramp_mat)
 	var hill_ring := DriveThruZone.new()
-	hill_ring.position = Vector3(22.0, 14.2, -136.0)
+	hill_ring.position = Vector3(33.0, 16.6, -188.0)
 	hill_ring.rotation.y = PI
 	_hillside_root.add_child(hill_ring)
 	hill_ring.setup({
@@ -246,33 +260,33 @@ func _build_terraced_hillside() -> void:
 		"id": "stunt_hillside",
 		"title": "+$35 HILLSIDE JUMP!",
 		"color": Color(1.0, 0.84, 0.16),
-		"size": Vector3(7.4, 7.4, 4.0),
+		"size": Vector3(7.6, 7.6, 4.2),
 		"cooldown": 2.0,
 		"has_arch": false,
 		"has_beacon": false,
 	})
 	hill_ring.triggered.connect(func(z: DriveThruZone, c: CarController) -> void: zone_triggered.emit(z, c))
 
-	# Terrace 2 upper ridge boulevard (y = 10.0, z = -162..-176, center z = -169)
-	_add_static_box(_hillside_root, Vector3(342.0, 10.0, 14.0), Vector3(0.0, 5.0, -169.0), _asphalt_mat)
-	dash_x = -162.0
-	while dash_x <= 162.0:
-		h_dashes.append(Transform3D(rot_h, Vector3(dash_x, 10.02, -169.0)))
-		dash_x += 8.4
+	# Terrace 2 upper ridge boulevard (y = 12.0, z = -220..-238, center z = -229)
+	_add_static_box(_hillside_root, Vector3(490.0, 12.0, 18.0), Vector3(0.0, 6.0, -229.0), _asphalt_mat)
+	dash_x = -234.0
+	while dash_x <= 234.0:
+		h_dashes.append(Transform3D(rot_h, Vector3(dash_x, 12.02, -229.0)))
+		dash_x += 9.5
 
-	# Upper hilltop residential terrace behind Terrace 2 (y = 10.0, z = -176..-194)
-	_add_static_box(_hillside_root, Vector3(342.0, 10.24, 18.0), Vector3(0.0, 5.12, -185.0), _sidewalk_mat)
-	_add_mesh_box(_hillside_root, Vector3(340.0, 0.08, 16.4), Vector3(0.0, 10.28, -185.0), _grass_mat, false)
+	# Upper hilltop residential terrace behind Terrace 2 (y = 12.0, z = -238..-262)
+	_add_static_box(_hillside_root, Vector3(490.0, 12.24, 24.0), Vector3(0.0, 6.12, -250.0), _sidewalk_mat, "town_grass")
+	_add_mesh_box(_hillside_root, Vector3(488.0, 0.08, 22.0), Vector3(0.0, 12.28, -250.0), _grass_mat, false)
 
 	# 5 Hilltop houses overlooking the entire town!
-	var t2_houses: Array[float] = [-120.0, -60.0, 0.0, 60.0, 120.0]
+	var t2_houses: Array[float] = [-174.0, -87.0, 0.0, 87.0, 174.0]
 	for idx in range(t2_houses.size()):
 		var hx: float = t2_houses[idx]
-		var hpos := Vector3(hx, 10.28, -184.5)
-		var ppos := Vector3(hx, 10.0, -172.5)
+		var hpos := Vector3(hx, 12.28, -249.5)
+		var ppos := Vector3(hx, 12.0, -233.5)
 		_build_low_poly_house(hpos, 0.0, wall_palette[(idx + 2) % wall_palette.size()], roof_palette[(idx + 1) % roof_palette.size()])
-		for tx_off in [-11.0, 11.0]:
-			var tpos := Vector3(hx + tx_off, 10.28, -185.0)
+		for tx_off in [-14.0, 14.0]:
+			var tpos := Vector3(hx + tx_off, 12.28, -250.0)
 			h_trunks.append(Transform3D(Basis.IDENTITY, tpos + Vector3(0.0, 0.95, 0.0)))
 			h_crowns.append(Transform3D(Basis.IDENTITY, tpos + Vector3(0.0, 3.1, 0.0)))
 
@@ -282,7 +296,7 @@ func _build_terraced_hillside() -> void:
 			"id": hid,
 			"title": "DELIVER MAIL",
 			"color": Color(0.20, 0.92, 0.45),
-			"size": Vector3(6.8, 4.2, 8.8),
+			"size": Vector3(7.5, 4.5, 9.5),
 			"cooldown": 0.40,
 			"has_arch": false,
 			"has_beacon": true,
@@ -296,11 +310,11 @@ func _build_terraced_hillside() -> void:
 		})
 
 	# Guardrails boxing the hillside sides & north crest
-	_add_static_box(_hillside_root, Vector3(344.0, 1.4, 1.4), Vector3(0.0, 10.9, -193.5), rail_mat)
-	_add_mesh_box(_hillside_root, Vector3(344.0, 0.22, 1.5), Vector3(0.0, 11.65, -193.5), accent_mat, false)
-	for sx in [-171.0, 171.0]:
-		_add_static_box(_hillside_root, Vector3(1.4, 1.4, 38.0), Vector3(sx, 5.7, -123.0), rail_mat)
-		_add_static_box(_hillside_root, Vector3(1.4, 1.4, 54.0), Vector3(sx, 10.7, -167.0), rail_mat)
+	_add_static_box(_hillside_root, Vector3(492.0, 1.4, 1.4), Vector3(0.0, 12.9, -261.0), rail_mat)
+	_add_mesh_box(_hillside_root, Vector3(492.0, 0.22, 1.5), Vector3(0.0, 13.65, -261.0), accent_mat, false)
+	for sx in [-245.0, 245.0]:
+		_add_static_box(_hillside_root, Vector3(1.4, 1.4, 48.0), Vector3(sx, 6.7, -170.0), rail_mat)
+		_add_static_box(_hillside_root, Vector3(1.4, 1.4, 70.0), Vector3(sx, 12.7, -226.0), rail_mat)
 
 	# Batch hillside road dashes & trees into 3 MultiMeshes
 	var dash_mesh := BoxMesh.new()
@@ -320,31 +334,276 @@ func _build_terraced_hillside() -> void:
 	_spawn_multimesh(crown_mesh, _leaf_mats[0], h_crowns, true)
 
 
+func _build_drift_track() -> void:
+	# Dedicated 1.5x Drift & Speed Test Track east of town (x = 246..560, z = -150..+150)
+	var track_asphalt := _mat(Color(0.16, 0.18, 0.22), 0.88)
+	var kerb_red := _mat(Color(0.88, 0.20, 0.18), 0.65)
+	var kerb_white := _mat(Color(0.94, 0.94, 0.94), 0.65)
+	var wall_mat := _mat(Color(0.78, 0.80, 0.84), 0.70)
+	var accent_mat := _mat(Color(0.92, 0.32, 0.24), 0.60)
+
+	_add_static_box(self, Vector3(314.0, 0.5, 300.0), Vector3(403.0, -0.25, 0.0), track_asphalt)
+
+	# Infield grass islands shaping a flowing ~30m-wide circuit + S-chicane + central skidpad
+	_add_static_box(self, Vector3(210.0, 0.04, 42.0), Vector3(394.0, 0.02, -74.0), _grass_mat, "town_grass")
+	_add_static_box(self, Vector3(210.0, 0.04, 42.0), Vector3(394.0, 0.02, 74.0), _grass_mat, "town_grass")
+	_add_static_box(self, Vector3(60.0, 0.04, 86.0), Vector3(528.0, 0.02, 0.0), _grass_mat, "town_grass")
+	_add_static_box(self, Vector3(48.0, 0.8, 72.0), Vector3(532.0, 0.4, 0.0), _grass_mat, "town_grass")
+
+	var kerbs: Array[Dictionary] = [
+		{"pos": Vector3(289.0, 0.03, -95.0), "size": Vector3(26.0, 0.04, 2.5)},
+		{"pos": Vector3(499.0, 0.03, -95.0), "size": Vector3(26.0, 0.04, 2.5)},
+		{"pos": Vector3(289.0, 0.03, 95.0),  "size": Vector3(26.0, 0.04, 2.5)},
+		{"pos": Vector3(499.0, 0.03, 95.0),  "size": Vector3(26.0, 0.04, 2.5)},
+		{"pos": Vector3(497.0, 0.03, -44.0), "size": Vector3(2.6, 0.04, 32.0)},
+		{"pos": Vector3(497.0, 0.03, 44.0),  "size": Vector3(2.6, 0.04, 32.0)},
+		{"pos": Vector3(454.0, 0.03, 0.0),   "size": Vector3(2.6, 0.04, 46.0)},
+	]
+	for idx in range(kerbs.size()):
+		var k: Dictionary = kerbs[idx]
+		var sz: Vector3 = k["size"]
+		var kp: Vector3 = k["pos"]
+		var along_x: bool = sz.x > sz.z
+		var segs: int = 6
+		for s in range(segs):
+			var mat: Material = kerb_red if (s % 2 == 0) else kerb_white
+			if along_x:
+				var sw: float = sz.x / float(segs)
+				var sx: float = kp.x - sz.x * 0.5 + sw * (float(s) + 0.5)
+				_add_mesh_box(self, Vector3(sw, sz.y, sz.z), Vector3(sx, kp.y, kp.z), mat, false)
+			else:
+				var sd: float = sz.z / float(segs)
+				var sz_p: float = kp.z - sz.z * 0.5 + sd * (float(s) + 0.5)
+				_add_mesh_box(self, Vector3(sz.x, sz.y, sd), Vector3(kp.x, kp.y, sz_p), mat, false)
+
+	# Skidpad concentric drift rings at (364, 0, 0)
+	var skid_center := Vector3(364.0, 0.025, 0.0)
+	for ring_r in [16.0, 34.0]:
+		var seg_count: int = 28
+		for s in range(seg_count):
+			var a: float = (float(s) / float(seg_count)) * TAU
+			var rp: Vector3 = skid_center + Vector3(cos(a) * ring_r, 0.0, sin(a) * ring_r)
+			var dash := MeshInstance3D.new()
+			var bm := BoxMesh.new()
+			bm.size = Vector3(0.5, 0.03, 2.8)
+			dash.mesh = bm
+			dash.position = rp
+			dash.rotation.y = -a
+			dash.material_override = _line_mat if ring_r < 24.0 else kerb_white
+			dash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(dash)
+
+	_add_mesh_box(self, Vector3(1.4, 1.6, 1.4), skid_center + Vector3(0.0, 0.8, 0.0), kerb_red, false)
+
+	# Dashed racing centerlines along the long North & South straights
+	var rot_h := Basis(Vector3.UP, PI * 0.5)
+	var x_cur: float = 280.0
+	while x_cur <= 525.0:
+		_dash_xforms.append(Transform3D(rot_h, Vector3(x_cur, 0.02, -122.0)))
+		_dash_xforms.append(Transform3D(rot_h, Vector3(x_cur, 0.02, 122.0)))
+		x_cur += 12.0
+
+	# Pit Entry overhead gantry sign at x = 252, z = 0
+	for sz in [-14.0, 14.0]:
+		_add_static_box(self, Vector3(0.8, 6.2, 0.8), Vector3(252.0, 3.1, sz), wall_mat)
+	_add_mesh_box(self, Vector3(1.0, 1.2, 29.0), Vector3(252.0, 6.4, 0.0), accent_mat, false)
+	var sign_lbl := Label3D.new()
+	sign_lbl.text = "DRIFT TEST TRACK"
+	sign_lbl.font_size = 76
+	sign_lbl.outline_size = 16
+	sign_lbl.modulate = Color(1.0, 0.90, 0.28)
+	sign_lbl.pixel_size = 0.018
+	sign_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sign_lbl.position = Vector3(252.0, 9.2, 0.0)
+	add_child(sign_lbl)
+
+	# Outer guardrails enclosing the East Drift Track
+	_add_static_box(self, Vector3(314.0, 1.3, 1.4), Vector3(403.0, 0.65, -149.0), wall_mat)
+	_add_mesh_box(self, Vector3(314.0, 0.22, 1.5), Vector3(403.0, 1.35, -149.0), accent_mat, false)
+	_add_static_box(self, Vector3(314.0, 1.3, 1.4), Vector3(403.0, 0.65, 149.0), wall_mat)
+	_add_mesh_box(self, Vector3(314.0, 0.22, 1.5), Vector3(403.0, 1.35, 149.0), accent_mat, false)
+	_add_static_box(self, Vector3(1.4, 1.3, 300.0), Vector3(559.0, 0.65, 0.0), wall_mat)
+	_add_mesh_box(self, Vector3(1.5, 0.22, 300.0), Vector3(559.0, 1.35, 0.0), accent_mat, false)
+
+	GameState.register_map_zone({
+		"type": "landmark",
+		"id": "drift_track",
+		"name": "Drift Test Track",
+		"short": "TRACK",
+		"pos": Vector3(295.0, 0.0, 0.0),
+		"color": Color(0.96, 0.36, 0.26),
+	})
+
+
+func _build_dirt_road_and_quarry() -> void:
+	# Long 1.5x winding packed-dirt road heading West from town to the Trailer Store & Stone Quarry!
+	var dirt_mat := _mat(Color(0.54, 0.39, 0.24), 0.95)
+	var dirt_edge_mat := _mat(Color(0.42, 0.30, 0.18), 0.96)
+	var rock_mat := _mat(Color(0.50, 0.52, 0.56), 0.92)
+	var rock_dark := _mat(Color(0.38, 0.40, 0.44), 0.94)
+	var wood_mat := _mat(Color(0.46, 0.30, 0.16), 0.88)
+	var barn_red := _mat(Color(0.76, 0.24, 0.20), 0.72)
+	var crane_yellow := _mat(Color(0.95, 0.76, 0.14), 0.45)
+
+	_add_static_box(self, Vector3(490.0, 0.5, 340.0), Vector3(-490.0, -0.25, 0.0), _grass_mat, "wild_grass")
+
+	var road_w: float = 20.0
+	for i in range(DIRT_ROAD_POINTS.size() - 1):
+		var p0: Vector2 = DIRT_ROAD_POINTS[i]
+		var p1: Vector2 = DIRT_ROAD_POINTS[i + 1]
+		var mid: Vector2 = (p0 + p1) * 0.5
+		var diff: Vector2 = p1 - p0
+		var seg_len: float = diff.length() + road_w * 0.55
+		var yaw: float = atan2(-diff.x, -diff.y)
+
+		var seg_node := Node3D.new()
+		seg_node.position = Vector3(mid.x, 0.0, mid.y)
+		seg_node.rotation.y = yaw
+		add_child(seg_node)
+		_add_mesh_box(seg_node, Vector3(road_w + 3.0, 0.02, seg_len), Vector3(0.0, 0.01, 0.0), dirt_edge_mat, false)
+		_add_static_box(seg_node, Vector3(road_w, 0.04, seg_len), Vector3(0.0, 0.02, 0.0), dirt_mat, "dirt")
+
+		var side_n := Vector2(-diff.y, diff.x).normalized()
+		for side in [-1.0, 1.0]:
+			var prop_p: Vector2 = mid + side_n * side * _rng.randf_range(20.0, 34.0)
+			if prop_p.x < -340.0 and prop_p.x > -615.0:
+				_add_tree(self, Vector3(prop_p.x, 0.0, prop_p.y), _rng.randf_range(1.2, 1.8))
+
+	# West entrance wooden gantry sign at x = -252, z = 0
+	for sz in [-14.0, 14.0]:
+		_add_static_box(self, Vector3(0.8, 6.2, 0.8), Vector3(-252.0, 3.1, sz), wood_mat)
+	_add_mesh_box(self, Vector3(1.0, 1.1, 29.0), Vector3(-252.0, 6.3, 0.0), wood_mat, false)
+	var gate_lbl := Label3D.new()
+	gate_lbl.text = "TRAILER STORE & QUARRY"
+	gate_lbl.font_size = 74
+	gate_lbl.outline_size = 16
+	gate_lbl.modulate = Color(1.0, 0.86, 0.42)
+	gate_lbl.pixel_size = 0.018
+	gate_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	gate_lbl.position = Vector3(-252.0, 9.0, 0.0)
+	add_child(gate_lbl)
+
+	# --- TRAILER STORE right along the dirt road outside town (x = -308, z = -26) ---
+	var store_center := Vector3(-308.0, 0.0, -26.0)
+	_add_static_box(self, Vector3(48.0, 0.04, 30.0), store_center + Vector3(0.0, 0.02, 4.0), dirt_mat, "dirt")
+	_add_static_box(self, Vector3(24.0, 5.8, 10.0), store_center + Vector3(0.0, 2.9, -10.0), barn_red)
+	_add_mesh_box(self, Vector3(25.0, 0.8, 11.0), store_center + Vector3(0.0, 6.1, -10.0), wood_mat, false)
+	var store_lbl := Label3D.new()
+	store_lbl.text = "TRAILER STORE"
+	store_lbl.font_size = 72
+	store_lbl.outline_size = 16
+	store_lbl.modulate = Color(0.55, 1.0, 0.65)
+	store_lbl.pixel_size = 0.017
+	store_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	store_lbl.position = store_center + Vector3(0.0, 9.2, -10.0)
+	add_child(store_lbl)
+
+	var buy_pos := Vector3(-294.0, 0.0, -15.0)
+	_spawn_zone({
+		"type": "buy_trailer",
+		"id": "buy_trailer",
+		"title": "BUY TRAILER\n$10",
+		"color": Color(0.24, 0.95, 0.48),
+		"size": Vector3(7.5, 4.5, 7.5),
+		"cooldown": 1.1,
+		"has_arch": true,
+		"has_beacon": true,
+	}, buy_pos, PI * 0.5)
+	GameState.register_map_zone({
+		"type": "buy_trailer",
+		"id": "buy_trailer",
+		"name": "Trailer Store (Buy $10)",
+		"short": "TRAILERS",
+		"pos": buy_pos,
+		"color": Color(0.24, 0.95, 0.48),
+	})
+
+	var sell_pos := Vector3(-322.0, 0.0, -15.0)
+	_spawn_zone({
+		"type": "sell_trailer",
+		"id": "sell_trailer",
+		"title": "SELL TRAILER\n+$10",
+		"color": Color(0.98, 0.66, 0.20),
+		"size": Vector3(7.5, 4.5, 7.5),
+		"cooldown": 1.1,
+		"has_arch": true,
+		"has_beacon": false,
+	}, sell_pos, PI * 0.5)
+
+	# --- STONE QUARRY at the end of the winding dirt road (x = -660, z = -34) ---
+	var q_center := Vector3(-660.0, 0.0, -34.0)
+	_add_static_box(self, Vector3(78.0, 0.04, 72.0), q_center + Vector3(0.0, 0.02, 0.0), dirt_edge_mat, "dirt")
+
+	_add_static_box(self, Vector3(16.0, 14.0, 76.0), q_center + Vector3(-38.0, 7.0, 0.0), rock_dark)
+	_add_static_box(self, Vector3(12.0, 7.0, 66.0), q_center + Vector3(-26.0, 3.5, 0.0), rock_mat)
+	_add_static_box(self, Vector3(72.0, 12.0, 14.0), q_center + Vector3(-4.0, 6.0, -38.0), rock_dark)
+	_add_static_box(self, Vector3(66.0, 9.0, 14.0), q_center + Vector3(-6.0, 4.5, 38.0), rock_mat)
+
+	_add_static_box(self, Vector3(4.5, 12.0, 4.5), q_center + Vector3(-16.0, 6.0, -18.0), crane_yellow)
+	_add_mesh_box(self, Vector3(16.0, 1.5, 1.5), q_center + Vector3(-8.0, 12.2, -18.0), crane_yellow, false)
+	for b_off in [Vector3(-14.0, 1.6, 16.0), Vector3(-9.0, 1.2, 20.0), Vector3(-17.0, 2.2, 20.0)]:
+		_add_static_box(self, Vector3(5.0, 3.4, 5.0), q_center + b_off, rock_mat)
+
+	var q_lbl := Label3D.new()
+	q_lbl.text = "STONE QUARRY"
+	q_lbl.font_size = 86
+	q_lbl.outline_size = 18
+	q_lbl.modulate = Color(0.98, 0.88, 0.45)
+	q_lbl.pixel_size = 0.022
+	q_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	q_lbl.position = q_center + Vector3(-10.0, 16.5, 0.0)
+	add_child(q_lbl)
+
+	var stone_pos := q_center + Vector3(5.0, 0.0, 0.0)
+	_spawn_zone({
+		"type": "stone_pickup",
+		"id": "quarry_stone",
+		"title": "STONE QUARRY\nPICKUP STONE",
+		"color": Color(0.84, 0.74, 0.42),
+		"size": Vector3(12.0, 4.8, 15.0),
+		"cooldown": 0.55,
+		"has_arch": true,
+		"has_beacon": true,
+	}, stone_pos)
+
+	GameState.register_map_zone({
+		"type": "stone_pickup",
+		"id": "quarry_stone",
+		"name": "Stone Quarry (Pickup Stone)",
+		"short": "QUARRY",
+		"pos": stone_pos,
+		"color": Color(0.84, 0.74, 0.42),
+	})
+
+
 func _build_perimeter() -> void:
-	# Clean low-poly guardrails around the flat 4x4 town border (North opens into the Terraced Hillside!)
 	var wall_mat := _mat(Color(0.78, 0.80, 0.84), 0.7)
 	var stripe_mat := _mat(Color(0.92, 0.32, 0.24), 0.6)
-	var half_x: float = WORLD_MAX_X - 1.0
+	var half_x: float = TOWN_MAX_X - 1.0
 	var half_z: float = WORLD_MAX_Z - 1.0
-	var len_x: float = WORLD_MAX_X - WORLD_MIN_X
-	var len_z: float = 216.0
+	var len_x: float = TOWN_MAX_X - TOWN_MIN_X
 
-	# South, West, East guardrails
+	# South guardrail
 	_add_static_box(self, Vector3(len_x, 1.3, 1.4), Vector3(0.0, 0.65, half_z), wall_mat)
-	_add_static_box(self, Vector3(1.4, 1.3, len_z), Vector3(-half_x, 0.65, 0.0), wall_mat)
-	_add_static_box(self, Vector3(1.4, 1.3, len_z), Vector3(half_x, 0.65, 0.0), wall_mat)
-
-	# Red top accent rails
 	_add_mesh_box(self, Vector3(len_x, 0.22, 1.5), Vector3(0.0, 1.35, half_z), stripe_mat, false)
-	_add_mesh_box(self, Vector3(1.5, 0.22, len_z), Vector3(-half_x, 1.35, 0.0), stripe_mat, false)
-	_add_mesh_box(self, Vector3(1.5, 0.22, len_z), Vector3(half_x, 1.35, 0.0), stripe_mat, false)
+
+	# West & East guardrails split cleanly around z = -16..+16 entrances
+	_add_static_box(self, Vector3(1.4, 1.3, 134.0), Vector3(-half_x, 0.65, -83.0), wall_mat)
+	_add_static_box(self, Vector3(1.4, 1.3, 134.0), Vector3(-half_x, 0.65, 83.0), wall_mat)
+	_add_mesh_box(self, Vector3(1.5, 0.22, 134.0), Vector3(-half_x, 1.35, -83.0), stripe_mat, false)
+	_add_mesh_box(self, Vector3(1.5, 0.22, 134.0), Vector3(-half_x, 1.35, 83.0), stripe_mat, false)
+
+	_add_static_box(self, Vector3(1.4, 1.3, 134.0), Vector3(half_x, 0.65, -83.0), wall_mat)
+	_add_static_box(self, Vector3(1.4, 1.3, 134.0), Vector3(half_x, 0.65, 83.0), wall_mat)
+	_add_mesh_box(self, Vector3(1.5, 0.22, 134.0), Vector3(half_x, 1.35, -83.0), stripe_mat, false)
+	_add_mesh_box(self, Vector3(1.5, 0.22, 134.0), Vector3(half_x, 1.35, 83.0), stripe_mat, false)
 
 	# Temporary North guardrail removed when the Hillside Terrace Expansion is built!
 	_north_guardrail_root = Node3D.new()
 	_north_guardrail_root.name = "NorthGuardrail"
 	add_child(_north_guardrail_root)
-	_add_static_box(_north_guardrail_root, Vector3(len_x, 1.3, 1.4), Vector3(0.0, 0.65, -half_z), wall_mat)
-	_add_mesh_box(_north_guardrail_root, Vector3(len_x, 0.22, 1.5), Vector3(0.0, 1.35, -half_z), stripe_mat, false)
+	_add_static_box(_north_guardrail_root, Vector3(len_x, 1.3, 1.4), Vector3(0.0, 0.65, -147.0), wall_mat)
+	_add_mesh_box(_north_guardrail_root, Vector3(len_x, 0.22, 1.5), Vector3(0.0, 1.35, -147.0), stripe_mat, false)
 
 	# Scenic distant mountains strictly outside the rectangular town + hillside bounds (batched!)
 	var box_cx: float = (WORLD_MIN_X + WORLD_MAX_X) * 0.5
@@ -396,8 +655,8 @@ func _build_all_blocks() -> void:
 			elif gx == 1 and gz == 2:
 				_build_dealership_block(center)
 			elif gx == 2 and gz == 2:
-				# Spans both (2, 2) and (2, 3), centered across z = 48 to break the grid!
-				_build_city_hall_block(Vector3(BLOCK_CENTERS_X[2], 0.0, 48.0))
+				# Spans both (2, 2) and (2, 3), centered across z = 68 to break the grid!
+				_build_city_hall_block(Vector3(BLOCK_CENTERS_X[2], 0.0, 68.0))
 			else:
 				_build_residential_block(center, gx, gz)
 
@@ -457,12 +716,12 @@ func _build_post_office_block(center: Vector3) -> void:
 		"color": Color(0.20, 0.66, 1.0),
 	})
 
-	# Mail Capacity upgrade pad right next to the Post Office mail pickup!
-	var mail_cfg: Dictionary = GameConfig.CAR_UPGRADES["max_load"]
+	# Post Office Mail Supply upgrade pad right next to the mail pickup!
+	var mail_cfg: Dictionary = GameConfig.CAR_UPGRADES["mail_supply"]
 	var mail_upg_pos: Vector3 = center + Vector3(1.0, 0.0, 10.5)
 	_spawn_zone({
 		"type": "car_upgrade",
-		"id": "max_load",
+		"id": "mail_supply",
 		"title": mail_cfg["short"],
 		"color": mail_cfg["color"],
 		"size": Vector3(6.8, 4.5, 6.8),
@@ -473,7 +732,7 @@ func _build_post_office_block(center: Vector3) -> void:
 
 	GameState.register_map_zone({
 		"type": "car_upgrade",
-		"id": "max_load",
+		"id": "mail_supply",
 		"name": mail_cfg["name"],
 		"short": mail_cfg["short"],
 		"pos": mail_upg_pos,
@@ -502,13 +761,15 @@ func _build_upgrade_alley_block(center: Vector3) -> void:
 	sign_lbl.position = center + Vector3(0.0, 9.2, 0.0)
 	add_child(sign_lbl)
 
-	# 6 Drive-Thru Car Upgrade Pads generously spaced along the 64m block!
-	var x_offsets: Array[float] = [-20.0, 0.0, 20.0]
+	# 7 Drive-Thru Car Upgrade Pads: 4 on North strip, 3 on South strip of the 96m block!
+	var north_x: Array[float] = [-34.0, -11.5, 11.5, 34.0]
+	var south_x: Array[float] = [-28.0, 0.0, 28.0]
 	for idx in range(GameConfig.GARAGE_UPGRADE_ORDER.size()):
 		var upg_id: String = GameConfig.GARAGE_UPGRADE_ORDER[idx]
 		var cfg: Dictionary = GameConfig.CAR_UPGRADES[upg_id]
-		var row_z: float = -11.0 if idx < 3 else 11.0
-		var col_x: float = x_offsets[idx % 3]
+		var is_north: bool = idx < 4
+		var row_z: float = -16.0 if is_north else 16.0
+		var col_x: float = north_x[idx] if is_north else south_x[idx - 4]
 		var pos: Vector3 = center + Vector3(col_x, 0.0, row_z)
 
 		_spawn_zone({
@@ -592,9 +853,9 @@ func _build_city_hall_block(center: Vector3) -> void:
 	_add_mesh_box(self, Vector3(campus_w, 0.06, campus_d), center + Vector3(0.0, 0.03, 0.0), plaza_mat, false)
 
 	# Landscaped civic park lawns flanking the grand building
-	_add_static_box(self, Vector3(16.0, 0.24, 52.0), center + Vector3(-22.0, 0.12, 0.0), _sidewalk_mat)
+	_add_static_box(self, Vector3(16.0, 0.24, 52.0), center + Vector3(-22.0, 0.12, 0.0), _sidewalk_mat, "town_grass")
 	_add_mesh_box(self, Vector3(14.0, 0.06, 50.0), center + Vector3(-22.0, 0.26, 0.0), _grass_mat, false)
-	_add_static_box(self, Vector3(16.0, 0.24, 52.0), center + Vector3(22.0, 0.12, 0.0), _sidewalk_mat)
+	_add_static_box(self, Vector3(16.0, 0.24, 52.0), center + Vector3(22.0, 0.12, 0.0), _sidewalk_mat, "town_grass")
 	_add_mesh_box(self, Vector3(14.0, 0.06, 50.0), center + Vector3(22.0, 0.26, 0.0), _grass_mat, false)
 	for sx in [-22.0, 22.0]:
 		for sz in [-18.0, 0.0, 18.0]:
@@ -627,11 +888,13 @@ func _build_city_hall_block(center: Vector3) -> void:
 	sign_lbl.position = center + Vector3(0.0, 21.0, 0.0)
 	add_child(sign_lbl)
 
-	# 3 City Improvement Drive-Thru Pads cleanly placed on the North & South civic aprons
+	# 5 City Improvement Drive-Thru Pads cleanly placed on the North & South civic aprons of the 96x116m campus
 	var slots: Array[Dictionary] = [
-		{"offset": Vector3(-16.0, 0.0, -33.0), "yaw": PI * 0.5},
-		{"offset": Vector3(16.0, 0.0, -33.0),  "yaw": PI * 0.5},
-		{"offset": Vector3(0.0, 0.0, 33.0),    "yaw": PI * 0.5},
+		{"offset": Vector3(-30.0, 0.0, -48.0), "yaw": PI * 0.5}, # Town Lv.2
+		{"offset": Vector3(0.0, 0.0, -48.0),   "yaw": PI * 0.5}, # Town Lv.3
+		{"offset": Vector3(30.0, 0.0, -48.0),  "yaw": PI * 0.5}, # Hillside
+		{"offset": Vector3(-22.0, 0.0, 48.0),  "yaw": PI * 0.5}, # Express Mail
+		{"offset": Vector3(22.0, 0.0, 48.0),   "yaw": PI * 0.5}, # Stunt Ramps
 	]
 	for idx in range(GameConfig.CITY_IMPROVEMENT_ORDER.size()):
 		var cid: String = GameConfig.CITY_IMPROVEMENT_ORDER[idx]
@@ -661,7 +924,7 @@ func _build_city_hall_block(center: Vector3) -> void:
 
 func _build_residential_block(center: Vector3, gx: int, gz: int) -> void:
 	# Long rectangular 64m x 32m residential block + raised sidewalk curb
-	_add_static_box(self, Vector3(BLOCK_SIZE_X, 0.24, BLOCK_SIZE_Z), center + Vector3(0.0, 0.12, 0.0), _sidewalk_mat)
+	_add_static_box(self, Vector3(BLOCK_SIZE_X, 0.24, BLOCK_SIZE_Z), center + Vector3(0.0, 0.12, 0.0), _sidewalk_mat, "town_grass")
 	_add_mesh_box(self, Vector3(BLOCK_SIZE_X - 2.4, 0.06, BLOCK_SIZE_Z - 2.4), center + Vector3(0.0, 0.26, 0.0), _grass_mat, false)
 
 	var wall_palette: Array[Color] = [
@@ -680,15 +943,15 @@ func _build_residential_block(center: Vector3, gx: int, gz: int) -> void:
 		Color(0.56, 0.34, 0.58),
 	]
 
-	# Place 3 houses along the long 64m blocks facing North/South streets cleanly!
-	var x_slots: Array[float] = [-20.0, 0.0, 20.0]
+	# Place 3 houses along the long 96m blocks facing North/South streets cleanly!
+	var x_slots: Array[float] = [-30.0, 0.0, 30.0]
 	for slot in range(3):
 		var road_side: float = -1.0 if (gz == 0 or gz == 1) else 1.0
 		if (gx + gz + slot) % 2 == 1:
 			road_side = -road_side
 		var hx: float = x_slots[slot]
-		var house_pos: Vector3 = center + Vector3(hx, 0.26, road_side * 6.5)
-		var pad_pos: Vector3 = center + Vector3(hx, 0.0, road_side * 20.5) # Flush in road curb lane!
+		var house_pos: Vector3 = center + Vector3(hx, 0.26, road_side * 12.0)
+		var pad_pos: Vector3 = center + Vector3(hx, 0.0, road_side * 29.5) # Flush in road curb lane!
 		var pad_yaw: float = PI * 0.5
 		var house_yaw: float = 0.0 if road_side > 0.0 else PI
 
@@ -724,8 +987,8 @@ func _build_residential_block(center: Vector3, gx: int, gz: int) -> void:
 			continue
 		_add_tree(self, center + Vector3(tx, 0.26, tz), _rng.randf_range(0.85, 1.35))
 
-	# Streetlamps on corners of long residential blocks
-	for corner in [Vector3(-30.6, 0.24, -14.8), Vector3(30.6, 0.24, 14.8)]:
+	# Streetlamps on corners of long 96x48m residential blocks
+	for corner in [Vector3(-46.5, 0.24, -22.5), Vector3(46.5, 0.24, 22.5)]:
 		var lp: Vector3 = center + corner
 		_lamp_pole_xforms.append(Transform3D(Basis.IDENTITY, lp + Vector3(0.0, 2.5, 0.0)))
 		_lamp_head_xforms.append(Transform3D(Basis.IDENTITY, lp + Vector3(0.0, 5.05, 0.0)))
@@ -814,6 +1077,10 @@ func _build_city_improvement_placeholders() -> void:
 	_hillside_root.name = "CityHillside"
 	add_child(_hillside_root)
 
+	_pizza_root = Node3D.new()
+	_pizza_root.name = "CityPizzaParlor"
+	add_child(_pizza_root)
+
 	_express_root = Node3D.new()
 	_express_root.name = "CityExpress"
 	add_child(_express_root)
@@ -825,6 +1092,8 @@ func _build_city_improvement_placeholders() -> void:
 
 func _on_city_improved(improvement_id: String) -> void:
 	match improvement_id:
+		"town_level_2":
+			_construct_pizza_parlor()
 		"hillside":
 			_build_terraced_hillside()
 		"express_mail":
@@ -833,12 +1102,62 @@ func _on_city_improved(improvement_id: String) -> void:
 			_construct_stunt_ramps()
 
 
+func _construct_pizza_parlor() -> void:
+	if _pizza_root.get_child_count() > 0:
+		return
+	# Iconic Pizza Parlor on the SW corner of the Post Office block, opening straight onto central boulevard z = 0!
+	var p_pos := Vector3(-92.0, 0.0, -22.0)
+	var wall_mat := _mat(Color(0.95, 0.90, 0.80), 0.72)
+	var red_mat := _mat(Color(0.88, 0.20, 0.18), 0.55)
+	var green_mat := _mat(Color(0.18, 0.68, 0.30), 0.55)
+
+	_add_static_box(_pizza_root, Vector3(14.0, 5.5, 10.0), p_pos + Vector3(0.0, 2.75, -10.0), wall_mat)
+	_add_mesh_box(_pizza_root, Vector3(14.6, 0.8, 10.6), p_pos + Vector3(0.0, 5.8, -10.0), red_mat, false)
+	_add_mesh_box(_pizza_root, Vector3(14.6, 0.45, 2.4), p_pos + Vector3(0.0, 3.8, -4.2), green_mat, false)
+
+	var sign_lbl := Label3D.new()
+	sign_lbl.text = "PIZZA PARLOR"
+	sign_lbl.font_size = 72
+	sign_lbl.outline_size = 16
+	sign_lbl.modulate = Color(1.0, 0.42, 0.26)
+	sign_lbl.pixel_size = 0.017
+	sign_lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sign_lbl.position = p_pos + Vector3(0.0, 9.2, -10.0)
+	_pizza_root.add_child(sign_lbl)
+
+	var pad_pos := p_pos + Vector3(0.0, 0.0, 6.0)
+	var dz := DriveThruZone.new()
+	dz.position = pad_pos
+	dz.rotation.y = PI * 0.5
+	_pizza_root.add_child(dz)
+	dz.setup({
+		"type": "pizza_pickup",
+		"id": "pizza_parlor",
+		"title": "PIZZA PARLOR\nHOT PIZZA DELIVERY",
+		"color": Color(0.96, 0.32, 0.22),
+		"size": Vector3(8.5, 4.5, 8.5),
+		"cooldown": 0.60,
+		"has_arch": true,
+		"has_beacon": true,
+	})
+	dz.triggered.connect(func(z: DriveThruZone, c: CarController) -> void: zone_triggered.emit(z, c))
+
+	GameState.register_map_zone({
+		"type": "pizza_pickup",
+		"id": "pizza_parlor",
+		"name": "Pizza Parlor (Timed Delivery)",
+		"short": "PIZZA",
+		"pos": pad_pos,
+		"color": Color(0.96, 0.32, 0.22),
+	})
+
+
 func _construct_express_tower() -> void:
 	if _express_root.get_child_count() > 0:
 		return
 	# Golden Express Dispatch Tower atop the Post Office HQ
 	var gold := _mat(Color(1.0, 0.84, 0.18), 0.25, 0.4, Color(1.0, 0.78, 0.12), 1.1)
-	var base := Vector3(-54.0, 9.2, -27.5)
+	var base := Vector3(-72.0, 9.2, -37.5)
 	_add_mesh_box(_express_root, Vector3(1.6, 8.5, 1.6), base + Vector3(0.0, 4.25, 0.0), gold, false)
 	_add_mesh_box(_express_root, Vector3(5.2, 0.7, 0.7), base + Vector3(0.0, 8.2, 0.0), gold, false)
 	var beacon := MeshInstance3D.new()
@@ -856,10 +1175,10 @@ func _construct_stunt_ramps() -> void:
 	var ramp_mat := _mat(Color(0.96, 0.34, 0.66), 0.45, 0.1, Color(0.96, 0.34, 0.66), 0.35)
 	# 4 Stunt launch ramps + floating golden rings on the 4 outer avenues
 	var stunts: Array[Dictionary] = [
-		{"ramp_pos": Vector3(-120.0, 0.0, -96.0), "yaw": -PI * 0.5, "ring_pos": Vector3(-104.0, 4.6, -96.0)},
-		{"ramp_pos": Vector3(120.0, 0.0, 96.0),   "yaw": PI * 0.5,  "ring_pos": Vector3(104.0, 4.6, 96.0)},
-		{"ramp_pos": Vector3(-160.0, 0.0, 72.0),  "yaw": 0.0,       "ring_pos": Vector3(-160.0, 4.6, 56.0)},
-		{"ramp_pos": Vector3(160.0, 0.0, -72.0),  "yaw": PI,        "ring_pos": Vector3(160.0, 4.6, -56.0)},
+		{"ramp_pos": Vector3(-174.0, 0.0, -136.0), "yaw": -PI * 0.5, "ring_pos": Vector3(-156.0, 4.8, -136.0)},
+		{"ramp_pos": Vector3(174.0, 0.0, 136.0),   "yaw": PI * 0.5,  "ring_pos": Vector3(156.0, 4.8, 136.0)},
+		{"ramp_pos": Vector3(-232.0, 0.0, 102.0),  "yaw": 0.0,       "ring_pos": Vector3(-232.0, 4.8, 84.0)},
+		{"ramp_pos": Vector3(232.0, 0.0, -102.0),  "yaw": PI,        "ring_pos": Vector3(232.0, 4.8, -84.0)},
 	]
 	for idx in range(stunts.size()):
 		var st: Dictionary = stunts[idx]
@@ -1080,11 +1399,12 @@ func _spawn_multimesh(mesh: Mesh, mat: Material, xforms: Array, cast_shadows: bo
 	add_child(mmi)
 
 
-func _add_static_box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material) -> StaticBody3D:
+func _add_static_box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, surface_type: String = "asphalt") -> StaticBody3D:
 	var sb := StaticBody3D.new()
 	sb.collision_layer = 1
 	sb.collision_mask = 0
 	sb.position = pos
+	sb.set_meta("surface", surface_type)
 	parent.add_child(sb)
 
 	var mi := MeshInstance3D.new()

@@ -5,6 +5,7 @@ extends Node3D
 
 var town: TownBuilder
 var car: CarController
+var trailer: FlatbedTrailer
 var chase_cam: ChaseCamera
 var delivery_mgr: DeliveryManager
 var hud: GameHUD
@@ -53,11 +54,35 @@ func _ready() -> void:
 
 	tuning_panel = TuningPanel.new()
 	tuning_panel.name = "TuningPanel"
+	tuning_panel.car = car
 	add_child(tuning_panel)
 	hud.tune_requested.connect(tuning_panel.toggle)
 	tuning_panel.copy_feedback.connect(hud.push_popup)
 
+	GameState.trailer_changed.connect(_on_trailer_changed)
+	GameState.vehicle_changed.connect(func(_vid: String) -> void:
+		if is_instance_valid(trailer):
+			trailer.request_realign()
+	)
+	car.reset_performed.connect(func() -> void:
+		if is_instance_valid(trailer):
+			trailer.request_realign()
+	)
+
 	hud.push_popup("UPGRADE CITY — Deliver Mail to Green Houses! [M/TAB] Map & Upgrades", Color(1.0, 0.90, 0.32))
+
+
+func _on_trailer_changed(has_tr: bool) -> void:
+	if has_tr:
+		if not is_instance_valid(trailer):
+			trailer = FlatbedTrailer.new()
+			trailer.name = "PlayerTrailer"
+			add_child(trailer)
+			trailer.setup(car)
+	else:
+		if is_instance_valid(trailer):
+			trailer.queue_free()
+			trailer = null
 
 
 func _setup_environment() -> void:
@@ -88,8 +113,8 @@ func _setup_environment() -> void:
 	env.fog_mode = Environment.FOG_MODE_DEPTH
 	env.fog_light_color = Color(0.72, 0.84, 0.95)
 	env.fog_light_energy = 0.95
-	env.fog_depth_begin = 110.0
-	env.fog_depth_end = 360.0
+	env.fog_depth_begin = 150.0
+	env.fog_depth_end = 520.0
 	env.fog_depth_curve = 1.15
 	env.fog_sky_affect = 0.25
 
@@ -118,6 +143,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_T:
 		tuning_panel.toggle()
+		get_viewport().set_input_as_handled()
+		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_N:
+		AudioSynth.muted = not AudioSynth.muted
+		hud.refresh_mute_button()
+		hud.push_popup("Audio Muted" if AudioSynth.muted else "Audio Unmuted", Color(0.85, 0.90, 1.0))
 		get_viewport().set_input_as_handled()
 		return
 

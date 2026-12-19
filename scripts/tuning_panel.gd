@@ -7,25 +7,35 @@ extends CanvasLayer
 signal copy_feedback(text: String, color: Color)
 
 const SLIDERS: Array[Dictionary] = [
-	{"key": "top_speed",        "label": "Top Speed (m/s)",  "min": 10.0,  "max": 100.0,  "step": 0.5},
-	{"key": "acceleration",     "label": "Acceleration",     "min": 3.0,   "max": 60.0,   "step": 0.5},
-	{"key": "handling",         "label": "Handling",         "min": 0.2,   "max": 4.0,    "step": 0.05},
-	{"key": "grip",             "label": "Tire Grip",        "min": 0.2,   "max": 6.0,    "step": 0.05},
-	{"key": "max_steer_low",    "label": "Steer Low (deg)",  "min": 10.0,  "max": 60.0,   "step": 1.0},
-	{"key": "max_steer_high",   "label": "Steer High (deg)", "min": 2.0,   "max": 35.0,   "step": 0.5},
-	{"key": "steer_rate_low",   "label": "Turn Rate Low",    "min": 1.0,   "max": 20.0,   "step": 0.2},
-	{"key": "steer_rate_high",  "label": "Turn Rate High",   "min": 0.5,   "max": 15.0,   "step": 0.2},
-	{"key": "drift_rear_grip",  "label": "Drift Rear Grip",  "min": 0.05,  "max": 1.00,   "step": 0.01},
-	{"key": "yaw_assist",       "label": "Yaw Turn Assist",  "min": 0.0,   "max": 2.0,    "step": 0.05},
-	{"key": "com_height",       "label": "CoM Height",       "min": -1.00, "max": 1.00,   "step": 0.02},
-	{"key": "anti_roll",        "label": "Anti-Roll",        "min": 0.00,  "max": 2.00,   "step": 0.02},
-	{"key": "mass",             "label": "Mass (kg)",        "min": 400.0, "max": 5000.0, "step": 50.0},
+	{"key": "top_speed",           "label": "Top Speed (m/s)",     "min": 10.0,  "max": 100.0,  "step": 0.5},
+	{"key": "acceleration",        "label": "Acceleration",        "min": 3.0,   "max": 60.0,   "step": 0.5},
+	{"key": "handling",            "label": "Handling",            "min": 0.2,   "max": 4.0,    "step": 0.05},
+	{"key": "grip",                "label": "Base Tire Grip",      "min": 0.2,   "max": 6.0,    "step": 0.05},
+	{"key": "static_friction",     "label": "Static Friction",     "min": 0.2,   "max": 4.0,    "step": 0.05},
+	{"key": "dynamic_friction",    "label": "Dynamic Friction",    "min": 0.1,   "max": 3.0,    "step": 0.02},
+	{"key": "rear_throttle_slip",  "label": "Rear Throttle Slip",  "min": 0.0,   "max": 0.90,   "step": 0.02},
+	{"key": "breakaway_angle",     "label": "Breakaway Angle°",    "min": 4.0,   "max": 60.0,   "step": 1.0},
+	{"key": "regrip_angle",        "label": "Regrip Angle°",       "min": 2.0,   "max": 50.0,   "step": 1.0},
+	{"key": "breakaway_lat_speed", "label": "Breakaway Slip m/s",  "min": 2.0,   "max": 40.0,   "step": 0.5},
+	{"key": "regrip_lat_speed",    "label": "Regrip Slip m/s",     "min": 1.0,   "max": 35.0,   "step": 0.5},
+	{"key": "max_steer_low",       "label": "Steer Low (deg)",     "min": 10.0,  "max": 60.0,   "step": 1.0},
+	{"key": "max_steer_high",      "label": "Steer High (deg)",    "min": 2.0,   "max": 35.0,   "step": 0.5},
+	{"key": "steer_rate_low",      "label": "Turn Rate Low",       "min": 1.0,   "max": 20.0,   "step": 0.2},
+	{"key": "steer_rate_high",     "label": "Turn Rate High",      "min": 0.5,   "max": 15.0,   "step": 0.2},
+	{"key": "yaw_assist",          "label": "Yaw Turn Assist",     "min": 0.0,   "max": 2.0,    "step": 0.05},
+	{"key": "com_height",          "label": "CoM Height",          "min": -1.00, "max": 1.00,   "step": 0.02},
+	{"key": "com_z",               "label": "CoM Front(-) / Back(+)", "min": -1.20, "max": 1.20, "step": 0.02},
+	{"key": "anti_roll",           "label": "Anti-Roll",           "min": 0.00,  "max": 2.00,   "step": 0.02},
+	{"key": "mass",                "label": "Mass (kg)",           "min": 400.0, "max": 5000.0, "step": 50.0},
 ]
 
+var car: CarController
 var is_open: bool = false
 
 var _panel: PanelContainer
 var _title_lbl: Label
+var _viz_btn: Button
+var _telemetry_lbl: Label
 var _sliders_by_key: Dictionary = {}
 var _values_by_key: Dictionary = {}
 var _suppress_signals: bool = false
@@ -44,6 +54,17 @@ func toggle() -> void:
 	_panel.visible = is_open
 	if is_open:
 		sync_from_state()
+
+
+func _process(_delta: float) -> void:
+	if not is_open or car == null or _telemetry_lbl == null:
+		return
+	var tags: Array[String] = ["FL", "FR", "RL", "RR"]
+	var parts: Array[String] = []
+	for i in range(4):
+		var st: String = "DYN" if car.wheel_sliding_state[i] else "STA"
+		parts.append("%s:%s %.0f°/%.1fm" % [tags[i], st, car.wheel_slip_angles[i], car.wheel_lat_speeds[i]])
+	_telemetry_lbl.text = "%s  |  %s\n%s  |  %s" % [parts[0], parts[1], parts[2], parts[3]]
 
 
 func sync_from_state() -> void:
@@ -98,6 +119,34 @@ func _build_ui() -> void:
 	close_btn.custom_minimum_size = Vector2(28, 24)
 	close_btn.pressed.connect(toggle)
 	head.add_child(close_btn)
+
+	# Realtime Force Visualization Toggle + Legend + Live 4-wheel slip readout
+	var viz_row := HBoxContainer.new()
+	viz_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(viz_row)
+
+	_viz_btn = Button.new()
+	_viz_btn.text = "Force Arrows: OFF"
+	_viz_btn.focus_mode = Control.FOCUS_NONE
+	_viz_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_viz_btn.pressed.connect(func() -> void:
+		if car != null:
+			car.show_force_debug = not car.show_force_debug
+			_viz_btn.text = "Force Arrows: ON" if car.show_force_debug else "Force Arrows: OFF"
+	)
+	viz_row.add_child(_viz_btn)
+
+	var legend := Label.new()
+	legend.text = "Ring: GRN=Static ORG=Pre-Slip RED=Dyn | CYAN=Lat YEL=Drive"
+	legend.add_theme_font_size_override("font_size", 10)
+	legend.add_theme_color_override("font_color", Color(0.74, 0.82, 0.90))
+	vbox.add_child(legend)
+
+	_telemetry_lbl = Label.new()
+	_telemetry_lbl.text = "FL:STA 0° | FR:STA 0°\nRL:STA 0° | RR:STA 0°"
+	_telemetry_lbl.add_theme_font_size_override("font_size", 11)
+	_telemetry_lbl.add_theme_color_override("font_color", Color(0.95, 0.90, 0.50))
+	vbox.add_child(_telemetry_lbl)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL

@@ -7,6 +7,7 @@ extends RigidBody3D
 
 signal boosted(strength: float)
 signal flipped_state_changed(is_flipped: bool)
+signal reset_performed()
 
 var speed_mps: float = 0.0
 var speed_kmh: float = 0.0
@@ -17,6 +18,7 @@ var is_drifting: bool = false
 var is_grounded: bool = true
 var grounded_wheels: int = 4
 var is_flipped: bool = false
+var current_surface: String = "asphalt"
 var boost_timer: float = 0.0
 var steer_input_smoothed: float = 0.0
 
@@ -36,8 +38,16 @@ var _waypoint_arrow_mat: StandardMaterial3D
 var _prev_flipped: bool = false
 var _shift_cooldown: float = 0.0
 var _shift_recovery: float = 1.0
+var _redline_timer: float = 0.0
+var _low_rpm_timer: float = 0.0
 var _pending_reset: String = ""
-var _rear_grip_scale: float = 1.0
+var show_force_debug: bool = false
+var wheel_sliding_state: Array[bool] = [false, false, false, false]
+var wheel_slip_angles: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var wheel_lat_speeds: Array[float] = [0.0, 0.0, 0.0, 0.0]
+
+var _debug_mesh_inst: MeshInstance3D
+var _debug_im: ImmediateMesh
 
 # Trail / skid visual particles (CPUParticles3D for hitch-free WebGL2 compatibility)
 var _boost_particles: CPUParticles3D
@@ -65,6 +75,7 @@ func _ready() -> void:
 
 	_build_waypoint_arrow()
 	_build_particles()
+	_build_force_debug_drawer()
 
 	GameState.vehicle_changed.connect(_on_vehicle_changed)
 	GameState.cargo_changed.connect(_on_cargo_changed)
@@ -123,14 +134,22 @@ func apply_vehicle_config(vehicle_id: String, keep_motion: bool) -> void:
 		rotation = Vector3(0.0, yaw, 0.0)
 
 
+func get_rear_hitch_world_pos() -> Vector3:
+	if _cfg.is_empty():
+		return to_global(Vector3(0.0, 0.35, 2.0))
+	var csize: Vector3 = _cfg["chassis_size"]
+	return to_global(Vector3(0.0, 0.35, csize.z * 0.5 + 0.18))
+
+
 func _update_mass_and_com() -> void:
 	if _cfg.is_empty():
 		return
 	var base_mass: float = float(_cfg["mass"])
-	var cargo_weight: float = float(GameState.cargo) * 42.0
+	var cargo_weight: float = GameState.get_car_cargo_weight_kg()
 	mass = base_mass + cargo_weight
-	var com_y: float = float(_cfg["com_height"]) + float(GameState.cargo) * float(_cfg["cargo_com_rise"])
-	center_of_mass = Vector3(0.0, com_y, 0.08)
+	var com_y: float = float(_cfg["com_height"]) + float(GameState.car_cargo) * float(_cfg["cargo_com_rise"])
+	var com_z: float = float(_cfg["com_z"])
+	center_of_mass = Vector3(0.0, com_y, com_z)
 
 
 func _rebuild_car_mesh() -> void:
@@ -242,28 +261,32 @@ func _rebuild_car_mesh() -> void:
 func _rebuild_cargo_visuals() -> void:
 	for child in _cargo_visual_root.get_children():
 		child.queue_free()
-	if _cfg.is_empty() or GameState.cargo <= 0:
+	if _cfg.is_empty() or GameState.car_cargo <= 0:
 		return
 
 	var cab_size: Vector3 = _cfg["cabin_size"]
 	var cab_off: Vector3 = _cfg["cabin_offset"]
 	var roof_y: float = cab_off.y + cab_size.y * 0.5 + 0.14
-	var box_mat := _make_mat(Color(0.82, 0.64, 0.42), 0.78, 0.0)
+	var is_stone: bool = GameState.active_cargo_type == "stone"
+	var box_mat := _make_mat(Color(0.56, 0.58, 0.62) if is_stone else Color(0.82, 0.64, 0.42), 0.88 if is_stone else 0.78, 0.0)
 	var tape_mat := _make_mat(Color(0.96, 0.82, 0.20), 0.5, 0.0)
 
-	var visible_boxes: int = mini(GameState.cargo, 18)
+	var visible_boxes: int = mini(GameState.car_cargo, 18)
 	var cols: int = 3 if bool(_cfg.get("is_box_truck", false)) else 2
+	var item_sz := Vector3(0.68, 0.48, 0.68) if is_stone else Vector3(0.36, 0.26, 0.36)
+	var spacing: float = 0.74 if is_stone else 0.44
 	for i in range(visible_boxes):
 		var layer: int = i / (cols * 2)
 		var rem: int = i % (cols * 2)
 		var col: int = rem % cols
 		var row: int = rem / cols
-		var px: float = (float(col) - float(cols - 1) * 0.5) * 0.44
-		var pz: float = cab_off.z + (float(row) - 0.5) * 0.44
-		var py: float = roof_y + float(layer) * 0.30
-		var pkg := _add_box(_cargo_visual_root, Vector3(0.36, 0.26, 0.36), Vector3(px, py, pz), box_mat)
-		pkg.rotation.y = float((i * 37) % 11 - 5) * 0.04
-		_add_box(pkg, Vector3(0.37, 0.06, 0.10), Vector3(0.0, 0.11, 0.0), tape_mat)
+		var px: float = (float(col) - float(cols - 1) * 0.5) * spacing
+		var pz: float = cab_off.z + (float(row) - 0.5) * spacing
+		var py: float = roof_y + float(layer) * (item_sz.y + 0.04)
+		var pkg := _add_box(_cargo_visual_root, item_sz, Vector3(px, py, pz), box_mat)
+		pkg.rotation.y = float((i * 37) % 11 - 5) * 0.05
+		if not is_stone:
+			_add_box(pkg, Vector3(0.37, 0.06, 0.10), Vector3(0.0, 0.11, 0.0), tape_mat)
 
 
 func _build_waypoint_arrow() -> void:
@@ -324,6 +347,65 @@ func _build_particles() -> void:
 	add_child(_drift_particles)
 
 
+func _build_force_debug_drawer() -> void:
+	_debug_im = ImmediateMesh.new()
+	_debug_mesh_inst = MeshInstance3D.new()
+	_debug_mesh_inst.name = "TireForceDebug"
+	_debug_mesh_inst.mesh = _debug_im
+	_debug_mesh_inst.top_level = true
+	_debug_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.vertex_color_use_as_albedo = true
+	mat.no_depth_test = true
+	_debug_mesh_inst.material_override = mat
+	add_child(_debug_mesh_inst)
+
+
+func _draw_arrow_world(origin: Vector3, vec: Vector3, col: Color) -> void:
+	var mag: float = vec.length()
+	if mag < 0.08:
+		return
+	var dir: Vector3 = vec / mag
+	var tip: Vector3 = origin + vec
+	_debug_im.surface_set_color(col)
+	_debug_im.surface_add_vertex(origin)
+	_debug_im.surface_set_color(col)
+	_debug_im.surface_add_vertex(tip)
+
+	var side: Vector3 = dir.cross(Vector3.UP)
+	if side.length_squared() < 0.01:
+		side = dir.cross(Vector3.RIGHT)
+	side = side.normalized()
+	var head_len: float = minf(0.45, mag * 0.30)
+	var wing_a: Vector3 = tip - dir * head_len + side * (head_len * 0.45)
+	var wing_b: Vector3 = tip - dir * head_len - side * (head_len * 0.45)
+	_debug_im.surface_set_color(col)
+	_debug_im.surface_add_vertex(tip)
+	_debug_im.surface_set_color(col)
+	_debug_im.surface_add_vertex(wing_a)
+	_debug_im.surface_set_color(col)
+	_debug_im.surface_add_vertex(tip)
+	_debug_im.surface_set_color(col)
+	_debug_im.surface_add_vertex(wing_b)
+
+
+func _draw_ring_world(center: Vector3, normal: Vector3, radius: float, col: Color) -> void:
+	var t1: Vector3 = normal.cross(Vector3.FORWARD)
+	if t1.length_squared() < 0.01:
+		t1 = normal.cross(Vector3.RIGHT)
+	t1 = t1.normalized()
+	var t2: Vector3 = normal.cross(t1).normalized()
+	var segs: int = 12
+	for s in range(segs):
+		var a0: float = (float(s) / float(segs)) * TAU
+		var a1: float = (float(s + 1) / float(segs)) * TAU
+		var p0: Vector3 = center + (t1 * cos(a0) + t2 * sin(a0)) * radius
+		var p1: Vector3 = center + (t1 * cos(a1) + t2 * sin(a1)) * radius
+		_debug_im.surface_set_color(col)
+		_debug_im.surface_add_vertex(p0)
+		_debug_im.surface_set_color(col)
+		_debug_im.surface_add_vertex(p1)
 func update_waypoint_indicator(target_pos: Vector3, color: Color, visible_flag: bool) -> void:
 	_waypoint_arrow.visible = visible_flag
 	if not visible_flag:
@@ -386,6 +468,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		state.linear_velocity = Vector3(state.linear_velocity.x * 0.25, 0.0, state.linear_velocity.z * 0.25)
 		state.angular_velocity = Vector3.ZERO
 	_pending_reset = ""
+	call_deferred("emit_signal", "reset_performed")
 
 
 func _physics_process(delta: float) -> void:
@@ -407,7 +490,7 @@ func _physics_process(delta: float) -> void:
 	speed_kmh = speed_mps * 3.6
 
 	var eff_top_speed: float = GameState.get_effective_top_speed() * GameState.get_cargo_speed_factor()
-	var eff_accel: float = GameState.get_effective_acceleration() * (0.5 + 0.5 * GameState.get_cargo_speed_factor())
+	var eff_accel: float = GameState.get_effective_acceleration() * GameState.get_cargo_accel_factor()
 	var eff_handling: float = GameState.get_effective_handling()
 	var eff_grip: float = GameState.get_effective_grip()
 
@@ -446,6 +529,7 @@ func _physics_process(delta: float) -> void:
 	var hit_flags: Array[bool] = [false, false, false, false]
 	var hit_points: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
 	var hit_normals: Array[Vector3] = [Vector3.UP, Vector3.UP, Vector3.UP, Vector3.UP]
+	var hit_surfaces: Array[String] = ["asphalt", "asphalt", "asphalt", "asphalt"]
 
 	grounded_wheels = 0
 	var ray_top_pad: float = 0.28
@@ -468,6 +552,11 @@ func _physics_process(delta: float) -> void:
 			var hit_n: Vector3 = res["normal"]
 			hit_points[i] = hit_pos
 			hit_normals[i] = hit_n
+			var col_obj: Object = res.get("collider", null)
+			if col_obj != null and col_obj.has_meta("surface"):
+				hit_surfaces[i] = str(col_obj.get_meta("surface"))
+			else:
+				hit_surfaces[i] = "asphalt"
 
 			var dist_from_mount: float = ray_start.distance_to(hit_pos) - ray_top_pad
 			var spring_len: float = clampf(dist_from_mount - wheel_r, 0.0, rest_len)
@@ -489,18 +578,30 @@ func _physics_process(delta: float) -> void:
 	is_grounded = grounded_wheels > 0
 
 	var lateral_slip_total: float = 0.0
+	var any_rear_sliding: bool = false
 
-	# Pure physics drift: Space + throttle reduces rear tire lateral grip; lifting off gas lets rear tires grip back up
-	var target_rear_grip: float = float(_cfg["drift_rear_grip"]) if (handbrake_in and throttle_in > 0.1) else 1.0
-	var grip_lerp_rate: float = 10.0 if target_rear_grip < _rear_grip_scale else 6.0
-	_rear_grip_scale = move_toward(_rear_grip_scale, target_rear_grip, grip_lerp_rate * delta)
+	var static_fric: float = float(_cfg["static_friction"])
+	var dynamic_fric: float = float(_cfg["dynamic_friction"])
+	var rear_throttle_slip: float = float(_cfg["rear_throttle_slip"])
+	var break_ang: float = float(_cfg["breakaway_angle"])
+	var regrip_ang: float = float(_cfg["regrip_angle"])
+	var break_lat: float = float(_cfg["breakaway_lat_speed"])
+	var regrip_lat: float = float(_cfg["regrip_lat_speed"])
 
 	# Recover acceleration smoothly over time after an upshift
 	_shift_recovery = move_toward(_shift_recovery, 1.0, delta / 0.72)
 	var shift_torque_mult: float = lerpf(0.22, 1.0, _shift_recovery)
 
+	var dbg_lat_forces: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+	var dbg_long_forces: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+	var dbg_norm_forces: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
+	var dbg_lead_blend: Array[float] = [0.0, 0.0, 0.0, 0.0]
+
 	for i in range(4):
 		if not hit_flags[i]:
+			wheel_sliding_state[i] = false
+			wheel_slip_angles[i] = 0.0
+			wheel_lat_speeds[i] = 0.0
 			continue
 
 		var is_front: bool = i < 2
@@ -518,7 +619,9 @@ func _physics_process(delta: float) -> void:
 		var anti_roll_force: float = (comp - compressions[pair_idx]) * stiffness * anti_roll_k
 		var normal_force: float = maxf(0.0, spring_force + anti_roll_force)
 
-		apply_force(basis_y * normal_force, offset_from_origin)
+		var norm_vec: Vector3 = basis_y * normal_force
+		dbg_norm_forces[i] = norm_vec
+		apply_force(norm_vec, offset_from_origin)
 
 		# Wheel local forward & right axes (front wheels rotated by steering angle)
 		var w_forward: Vector3 = forward_dir
@@ -527,45 +630,132 @@ func _physics_process(delta: float) -> void:
 			w_forward = forward_dir.rotated(basis_y, steer_rad)
 			w_right = basis_x.rotated(basis_y, steer_rad)
 
-		# Project onto ground normal so ramps & overpasses drive smoothly
+		# Project onto ground normal so ramps drive smoothly
 		var gn: Vector3 = hit_normals[i]
 		w_forward = (w_forward - gn * w_forward.dot(gn)).normalized()
 		w_right = (w_right - gn * w_right.dot(gn)).normalized()
 
-		# 2. Lateral tire grip (no fake forces — Space simply scales rear tire lateral grip)
-		var v_lat: float = wheel_vel.dot(w_right)
-		lateral_slip_total += absf(v_lat)
+		# Surface material lookup (asphalt, dirt, town_grass, wild_grass)
+		var surf: Dictionary = GameConfig.SURFACES.get(hit_surfaces[i], GameConfig.SURFACES["asphalt"])
+		var surf_grip: float = float(surf["grip_mult"])
+		var surf_drag: float = float(surf["drag_mult"])
+		var surf_slip_mult: float = float(surf["slip_threshold_mult"])
 
-		var grip_mult: float = eff_grip if is_front else eff_grip * _rear_grip_scale
-		var desired_lat_accel: float = -v_lat * 11.5 * grip_mult
-		var max_lat_accel: float = 20.0 * grip_mult
-		desired_lat_accel = clampf(desired_lat_accel, -max_lat_accel, max_lat_accel)
-		var lat_force: Vector3 = w_right * (desired_lat_accel * (mass * 0.25))
-
-		var lat_apply_pos: Vector3 = offset_from_origin + basis_y * grip_y_off
-		apply_force(lat_force, lat_apply_pos)
-
-		# 3. Longitudinal drive / braking / rolling resistance
+		# Requested RWD longitudinal acceleration before tire traction check
 		var drive_accel: float = 0.0
 		var boosted_cap: float = eff_top_speed * (1.45 if boost_timer > 0.0 else 1.0)
 		var reverse_cap: float = 13.0
+		var wheel_mass_share: float = mass * 0.25
 
 		if throttle_in > 0.05:
 			if forward_speed < -1.5:
 				drive_accel = eff_accel * 1.9 * throttle_in
-			elif forward_speed < boosted_cap:
+			elif not is_front and forward_speed < boosted_cap:
 				var headroom: float = clampf(1.0 - (forward_speed / boosted_cap) * 0.55, 0.25, 1.0)
 				drive_accel = eff_accel * headroom * shift_torque_mult * throttle_in
+				wheel_mass_share = mass * 0.50
 		elif brake_in > 0.05:
 			if forward_speed > 1.5:
 				drive_accel = -eff_accel * 1.85 * brake_in
-			elif forward_speed > -reverse_cap:
+			elif not is_front and forward_speed > -reverse_cap:
 				drive_accel = -eff_accel * 0.72 * brake_in
+				wheel_mass_share = mass * 0.50
 		else:
 			drive_accel = -clampf(forward_speed, -8.0, 8.0) * 0.45
 
-		var long_force: Vector3 = w_forward * (drive_accel * (mass * 0.25))
+		# 2. Static vs Dynamic tire friction (lateral slip + rear throttle wheelspin!)
+		var v_fwd: float = wheel_vel.dot(w_forward)
+		var v_lat: float = wheel_vel.dot(w_right)
+		var abs_v_lat: float = absf(v_lat)
+		var slip_angle_deg: float = rad_to_deg(atan2(abs_v_lat, maxf(2.0, absf(v_fwd))))
+		wheel_slip_angles[i] = slip_angle_deg
+		wheel_lat_speeds[i] = abs_v_lat
+		lateral_slip_total += abs_v_lat
+
+		# On driven rear wheels, throttle consumes traction circle -> lowers lateral breakaway & can trigger wheelspin
+		var throttle_scale: float = clampf(1.0 - throttle_in * rear_throttle_slip, 0.15, 1.0) if not is_front else 1.0
+		var thresh_scale: float = surf_slip_mult * throttle_scale
+		var w_break_ang: float = break_ang * thresh_scale
+		var w_regrip_ang: float = regrip_ang * thresh_scale
+		var w_break_lat: float = break_lat * thresh_scale
+		var w_regrip_lat: float = regrip_lat * thresh_scale
+
+		var static_long_limit: float = eff_grip * surf_grip * static_fric * surf_slip_mult * 14.0
+		var wheelspin_break: bool = (not is_front) and throttle_in > 0.05 and drive_accel > static_long_limit
+		var wheelspin_clear: bool = (not wheelspin_break) and drive_accel < static_long_limit * 0.78
+
+		if handbrake_in and not is_front:
+			wheel_sliding_state[i] = true
+		elif not wheel_sliding_state[i]:
+			if slip_angle_deg > w_break_ang or abs_v_lat > w_break_lat or wheelspin_break:
+				wheel_sliding_state[i] = true
+		else:
+			if slip_angle_deg < w_regrip_ang and abs_v_lat < w_regrip_lat and wheelspin_clear:
+				wheel_sliding_state[i] = false
+
+		var mu: float
+		var static_lead_blend: float = 0.0
+		if wheel_sliding_state[i]:
+			mu = eff_grip * surf_grip * dynamic_fric
+			if not is_front:
+				any_rear_sliding = true
+				mu *= clampf(1.0 - throttle_in * rear_throttle_slip, 0.10, 1.0)
+		else:
+			# Linear ramp partway toward dynamic friction as slip nears breakaway (65%..100%), then snaps fully to dynamic!
+			var slip_progress: float = maxf(
+				slip_angle_deg / maxf(0.1, w_break_ang),
+				abs_v_lat / maxf(0.1, w_break_lat)
+			)
+			static_lead_blend = clampf((slip_progress - 0.65) / 0.35, 0.0, 1.0)
+			var pre_slide_fric: float = lerpf(static_fric, lerpf(static_fric, dynamic_fric, 0.55), static_lead_blend)
+			mu = eff_grip * surf_grip * pre_slide_fric
+		dbg_lead_blend[i] = static_lead_blend
+
+		var desired_lat_accel: float = -v_lat * 11.5 * mu
+		var max_lat_accel: float = 20.0 * mu
+		desired_lat_accel = clampf(desired_lat_accel, -max_lat_accel, max_lat_accel)
+		var lat_force: Vector3 = w_right * (desired_lat_accel * (mass * 0.25))
+		dbg_lat_forces[i] = lat_force
+
+		var lat_apply_pos: Vector3 = offset_from_origin + basis_y * grip_y_off
+		apply_force(lat_force, lat_apply_pos)
+
+		# 3. Apply longitudinal force — when rear tires are in dynamic friction, traction caps effective acceleration!
+		if not is_front and throttle_in > 0.05 and drive_accel > 0.0 and wheel_sliding_state[i]:
+			var dyn_long_limit: float = eff_grip * surf_grip * dynamic_fric * 14.0
+			drive_accel = minf(drive_accel, dyn_long_limit)
+
+		# Gentle natural surface rolling resistance (no artificial wall!)
+		if surf_drag > 0.0:
+			var drag_force: Vector3 = w_forward * (-forward_speed * surf_drag * (mass * 0.25))
+			apply_force(drag_force, offset_from_origin + basis_y * (-0.15))
+
+		var long_force: Vector3 = w_forward * (drive_accel * wheel_mass_share)
+		dbg_long_forces[i] = long_force
 		apply_force(long_force, offset_from_origin + basis_y * (-0.15))
+
+	# Realtime 3D Tire Friction & Force Vector Visualization (1 draw call via ImmediateMesh)
+	_debug_im.clear_surfaces()
+	_debug_mesh_inst.visible = show_force_debug
+	if show_force_debug:
+		_debug_im.surface_begin(Mesh.PRIMITIVE_LINES)
+		var force_scale: float = 1.0 / maxf(1.0, mass * 2.2)
+		for i in range(4):
+			var origin: Vector3 = hit_points[i] + Vector3(0.0, 0.12, 0.0) if hit_flags[i] else to_global(_wheel_offsets[i])
+			var ring_col: Color = Color(0.45, 0.48, 0.52)
+			if hit_flags[i]:
+				if wheel_sliding_state[i]:
+					ring_col = Color(1.0, 0.16, 0.14)
+				elif dbg_lead_blend[i] > 0.02:
+					ring_col = Color(1.0, 0.56, 0.08).lerp(Color(1.0, 0.42, 0.02), dbg_lead_blend[i])
+				else:
+					ring_col = Color(0.20, 0.96, 0.45)
+			_draw_ring_world(origin, hit_normals[i] if hit_flags[i] else basis_y, 0.48, ring_col)
+			if hit_flags[i]:
+				_draw_arrow_world(origin, (dbg_lat_forces[i] * force_scale).limit_length(5.5), Color(0.20, 0.88, 1.0))
+				_draw_arrow_world(origin, (dbg_long_forces[i] * force_scale).limit_length(5.5), Color(1.0, 0.86, 0.20))
+				_draw_arrow_world(origin, (dbg_norm_forces[i] * force_scale * 0.55).limit_length(4.0), Color(0.92, 0.94, 0.98))
+		_debug_im.surface_end()
 
 	# Optional yaw assist (0.0 by default for pure tire physics)
 	var yaw_base: float = float(_cfg["yaw_assist"])
@@ -581,10 +771,12 @@ func _physics_process(delta: float) -> void:
 		var air_yaw: float = steer_input_smoothed * 0.85
 		apply_torque(basis_x * (-air_pitch * mass * 0.45) + basis_y * (air_yaw * mass * 0.45))
 
-	# Progressive automatic gearbox with hysteresis & shift cooldown so gears wind out cleanly
+	# Progressive automatic gearbox: only upshift after holding redline for 0.38s (eliminates threshold gear hunting!)
 	_shift_cooldown = maxf(0.0, _shift_cooldown - delta)
 	if forward_speed < -0.6:
 		current_gear = 0
+		_redline_timer = 0.0
+		_low_rpm_timer = 0.0
 		rpm_norm = clampf(0.22 + absf(forward_speed) / 14.0 * 0.72, 0.18, 0.96)
 	else:
 		if current_gear <= 0:
@@ -592,20 +784,34 @@ func _physics_process(delta: float) -> void:
 		current_gear = clampi(current_gear, 1, max_gears)
 		var low_frac: float = pow(float(current_gear - 1) / float(max_gears), 1.15)
 		var high_frac: float = pow(float(current_gear) / float(max_gears), 1.15)
-		var gear_min_spd: float = eff_top_speed * low_frac * 0.82
+		var gear_min_spd: float = eff_top_speed * low_frac * 0.80
 		var gear_max_spd: float = eff_top_speed * high_frac
 		var band: float = maxf(3.0, gear_max_spd - gear_min_spd)
 		var raw_rpm: float = (forward_speed - gear_min_spd) / band
 
+		if raw_rpm >= 0.94 and throttle_in > 0.15 and current_gear < max_gears:
+			_redline_timer += delta
+		else:
+			_redline_timer = move_toward(_redline_timer, 0.0, delta * 2.5)
+
+		if raw_rpm < 0.20 and current_gear > 1:
+			_low_rpm_timer += delta
+		else:
+			_low_rpm_timer = 0.0
+
 		if _shift_cooldown <= 0.0:
-			if raw_rpm > 0.95 and current_gear < max_gears and throttle_in > 0.1:
+			if _redline_timer >= 0.38 and current_gear < max_gears:
 				current_gear += 1
-				_shift_cooldown = 0.55
+				_redline_timer = 0.0
+				_low_rpm_timer = 0.0
+				_shift_cooldown = 0.45
 				_shift_recovery = 0.0 # Drop acceleration on upshift, recover smoothly over time
 				AudioSynth.play_gear_shift(current_gear)
 				raw_rpm = 0.42
-			elif raw_rpm < 0.18 and current_gear > 1:
+			elif _low_rpm_timer >= 0.35 and current_gear > 1:
 				current_gear -= 1
+				_low_rpm_timer = 0.0
+				_redline_timer = 0.0
 				_shift_cooldown = 0.35
 				raw_rpm = 0.68
 
@@ -616,9 +822,20 @@ func _physics_process(delta: float) -> void:
 		boost_timer = maxf(0.0, boost_timer - delta)
 	_boost_particles.emitting = boost_timer > 0.0
 
+	# Track dominant surface under rear drive wheels + tint dust particles
+	if hit_flags[2]:
+		current_surface = hit_surfaces[2]
+	elif hit_flags[3]:
+		current_surface = hit_surfaces[3]
+	elif hit_flags[0]:
+		current_surface = hit_surfaces[0]
+	var cur_surf_cfg: Dictionary = GameConfig.SURFACES.get(current_surface, GameConfig.SURFACES["asphalt"])
+	if _drift_particles.mesh is BoxMesh and _drift_particles.mesh.material is StandardMaterial3D:
+		(_drift_particles.mesh.material as StandardMaterial3D).albedo_color = cur_surf_cfg["dust_color"]
+
 	var avg_lat_slip: float = lateral_slip_total / maxf(1.0, float(grounded_wheels))
-	is_drifting = grounded_wheels >= 2 and speed_mps > 7.0 and avg_lat_slip > 3.6
-	_drift_particles.emitting = is_drifting
+	is_drifting = grounded_wheels >= 2 and speed_mps > 5.0 and (any_rear_sliding or avg_lat_slip > 3.6)
+	_drift_particles.emitting = is_drifting or (current_surface == "dirt" and speed_mps > 10.0 and is_grounded)
 
 	# Flipped detection
 	is_flipped = basis_y.y < 0.25 and speed_mps < 8.5

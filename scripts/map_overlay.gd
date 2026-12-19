@@ -203,20 +203,35 @@ func _rebuild_upgrade_list() -> void:
 			cfg["color"]
 		)
 
-	# Section 2: City Improvements (City Hall SE Block)
-	_add_section_header("CITY HALL IMPROVEMENTS (SE Block — Drive-Thru)")
+	# Section 2: City Improvements (City Hall SE Block — Cash Permit + Quarry Stone!)
+	_add_section_header("CITY HALL IMPROVEMENTS (Cash + Quarry Stone)")
 	for cid in GameConfig.CITY_IMPROVEMENT_ORDER:
 		var cfg: Dictionary = GameConfig.CITY_IMPROVEMENTS[cid]
-		var built: bool = bool(GameState.city_improvements[cid])
+		var st: String = GameState.get_city_state(cid)
 		var cost: int = int(cfg["cost"])
-		var ready: bool = (not built) and GameState.can_afford(cost)
-		var status: String = "BUILT" if built else "$%d" % cost
+		var stone_req: int = int(cfg["stone_cost"])
+		var status: String
+		var badge_col: Color
+		if st == "built":
+			status = "BUILT"
+			badge_col = Color(0.32, 0.86, 1.0)
+		elif st == "under_construction":
+			status = "STONE %d/%d" % [int(GameState.city_stone_delivered[cid]), stone_req]
+			badge_col = Color(1.0, 0.72, 0.20)
+		else:
+			var req: String = str(cfg.get("requires", ""))
+			if not req.is_empty() and not bool(GameState.city_improvements.get(req, false)):
+				status = "LOCKED (Lv.2)"
+				badge_col = Color(0.50, 0.54, 0.62)
+			else:
+				status = "$%d + %d St" % [cost, stone_req]
+				badge_col = Color(1.0, 0.86, 0.22) if GameState.can_afford(cost) else Color(0.65, 0.72, 0.82)
 		var zone_pos: Vector3 = _find_zone_pos("city_upgrade", cid)
 		_add_directory_row(
 			str(cfg["name"]),
 			str(cfg["desc"]),
 			status,
-			Color(1.0, 0.86, 0.22) if ready else (Color(0.32, 0.86, 1.0) if built else Color(0.65, 0.72, 0.82)),
+			badge_col,
 			zone_pos,
 			str(cfg["name"]),
 			cfg["color"]
@@ -354,45 +369,71 @@ class TownMapCanvas extends Control:
 
 		# Terraced hillside backdrop (locked until purchased at City Hall)
 		var hill_built: bool = bool(GameState.city_improvements["hillside"])
-		var t1_tl := _w2s(Vector3(TownBuilder.WORLD_MIN_X, 0.0, -151.0), origin, scale_f)
-		var t1_br := _w2s(Vector3(TownBuilder.WORLD_MAX_X, 0.0, -104.0), origin, scale_f)
-		var t2_tl := _w2s(Vector3(TownBuilder.WORLD_MIN_X, 0.0, TownBuilder.WORLD_MIN_Z), origin, scale_f)
-		var t2_br := _w2s(Vector3(TownBuilder.WORLD_MAX_X, 0.0, -151.0), origin, scale_f)
+		var t1_tl := _w2s(Vector3(TownBuilder.TOWN_MIN_X, 0.0, -205.0), origin, scale_f)
+		var t1_br := _w2s(Vector3(TownBuilder.TOWN_MAX_X, 0.0, -146.0), origin, scale_f)
+		var t2_tl := _w2s(Vector3(TownBuilder.TOWN_MIN_X, 0.0, TownBuilder.WORLD_MIN_Z), origin, scale_f)
+		var t2_br := _w2s(Vector3(TownBuilder.TOWN_MAX_X, 0.0, -205.0), origin, scale_f)
 		if hill_built:
 			draw_rect(Rect2(t1_tl, t1_br - t1_tl), Color(0.20, 0.36, 0.22))
 			draw_rect(Rect2(t2_tl, t2_br - t2_tl), Color(0.25, 0.42, 0.26))
-			draw_string(font, _w2s(Vector3(-42.0, 0.0, -182.0), origin, scale_f), "HILLSIDE TERRACES", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.88, 0.96, 0.88, 0.85))
+			draw_string(font, _w2s(Vector3(-60.0, 0.0, -244.0), origin, scale_f), "HILLSIDE TERRACES", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.88, 0.96, 0.88, 0.85))
 		else:
 			draw_rect(Rect2(t2_tl, t1_br - t2_tl), Color(0.11, 0.16, 0.14))
-			draw_string(font, _w2s(Vector3(-68.0, 0.0, -148.0), origin, scale_f), "HILLSIDE EXPANSION (LOCKED - CITY HALL)", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.70, 0.76, 0.74, 0.72))
+			draw_string(font, _w2s(Vector3(-110.0, 0.0, -202.0), origin, scale_f), "HILLSIDE (LOCKED - CITY HALL)", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.70, 0.76, 0.74, 0.72))
 
-		# 5 North-South avenues & 5 East-West streets (breaking z=48 across City Hall!)
+		# West winding dirt road -> Trailer Store -> Stone Quarry
+		var dirt_px: float = maxf(6.0, 20.0 * scale_f)
+		for i in range(TownBuilder.DIRT_ROAD_POINTS.size() - 1):
+			var p0 := TownBuilder.DIRT_ROAD_POINTS[i]
+			var p1 := TownBuilder.DIRT_ROAD_POINTS[i + 1]
+			draw_line(_w2s(Vector3(p0.x, 0.0, p0.y), origin, scale_f), _w2s(Vector3(p1.x, 0.0, p1.y), origin, scale_f), Color(0.56, 0.40, 0.24), dirt_px)
+		var q_tl := _w2s(Vector3(-698.0, 0.0, -70.0), origin, scale_f)
+		var q_br := _w2s(Vector3(-620.0, 0.0, 2.0), origin, scale_f)
+		draw_rect(Rect2(q_tl, q_br - q_tl), Color(0.42, 0.40, 0.36))
+		draw_string(font, _w2s(Vector3(-692.0, 0.0, -80.0), origin, scale_f), "STONE QUARRY", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.98, 0.90, 0.50))
+
+		# East Drift Test Track circuit + skidpad
+		var dt_tl := _w2s(Vector3(TownBuilder.TOWN_MAX_X, 0.0, -149.0), origin, scale_f)
+		var dt_br := _w2s(Vector3(TownBuilder.WORLD_MAX_X, 0.0, 149.0), origin, scale_f)
+		draw_rect(Rect2(dt_tl, dt_br - dt_tl), Color(0.20, 0.23, 0.28))
+		for inf in [
+			Rect2(_w2s(Vector3(289.0, 0.0, -95.0), origin, scale_f), _w2s(Vector3(499.0, 0.0, -53.0), origin, scale_f) - _w2s(Vector3(289.0, 0.0, -95.0), origin, scale_f)),
+			Rect2(_w2s(Vector3(289.0, 0.0, 53.0), origin, scale_f),  _w2s(Vector3(499.0, 0.0, 95.0), origin, scale_f) - _w2s(Vector3(289.0, 0.0, 53.0), origin, scale_f)),
+			Rect2(_w2s(Vector3(498.0, 0.0, -43.0), origin, scale_f), _w2s(Vector3(558.0, 0.0, 43.0), origin, scale_f) - _w2s(Vector3(498.0, 0.0, -43.0), origin, scale_f)),
+		]:
+			draw_rect(inf, Color(0.16, 0.32, 0.19))
+		draw_arc(_w2s(Vector3(364.0, 0.0, 0.0), origin, scale_f), 34.0 * scale_f, 0.0, TAU, 24, Color(0.94, 0.80, 0.22), 1.5)
+		draw_string(font, _w2s(Vector3(320.0, 0.0, -118.0), origin, scale_f), "DRIFT TEST TRACK", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1.0, 0.88, 0.35))
+
+		# 5 North-South avenues & 5 East-West streets (breaking z=68 across City Hall!)
 		var road_px: float = TownBuilder.ROAD_WIDTH * scale_f
-		var town_top_y: float = _w2s(Vector3(0.0, 0.0, -104.0), origin, scale_f).y
+		var town_top_y: float = _w2s(Vector3(0.0, 0.0, -146.0), origin, scale_f).y
 		var town_bot_y: float = _w2s(Vector3(0.0, 0.0, TownBuilder.WORLD_MAX_Z), origin, scale_f).y
+		var town_left_x: float = _w2s(Vector3(TownBuilder.TOWN_MIN_X, 0.0, 0.0), origin, scale_f).x
+		var town_right_x: float = _w2s(Vector3(TownBuilder.TOWN_MAX_X, 0.0, 0.0), origin, scale_f).x
 		for rx_w in TownBuilder.ROAD_X:
 			var rx: float = _w2s(Vector3(rx_w, 0.0, 0.0), origin, scale_f).x
 			draw_line(Vector2(rx, town_top_y), Vector2(rx, town_bot_y), Color(0.22, 0.25, 0.30), road_px)
 		for rz_w in TownBuilder.ROAD_Z:
 			var rz: float = _w2s(Vector3(0.0, 0.0, rz_w), origin, scale_f).y
-			if is_equal_approx(rz_w, 48.0):
-				var gap_l: float = _w2s(Vector3(8.0, 0.0, 48.0), origin, scale_f).x
-				var gap_r: float = _w2s(Vector3(72.0, 0.0, 48.0), origin, scale_f).x
-				draw_line(Vector2(origin.x, rz), Vector2(gap_l, rz), Color(0.22, 0.25, 0.30), road_px)
-				draw_line(Vector2(gap_r, rz), Vector2(origin.x + map_size.x, rz), Color(0.22, 0.25, 0.30), road_px)
+			if is_equal_approx(rz_w, 68.0):
+				var gap_l: float = _w2s(Vector3(10.0, 0.0, 68.0), origin, scale_f).x
+				var gap_r: float = _w2s(Vector3(106.0, 0.0, 68.0), origin, scale_f).x
+				draw_line(Vector2(town_left_x, rz), Vector2(gap_l, rz), Color(0.22, 0.25, 0.30), road_px)
+				draw_line(Vector2(gap_r, rz), Vector2(town_right_x, rz), Color(0.22, 0.25, 0.30), road_px)
 			else:
-				draw_line(Vector2(origin.x, rz), Vector2(origin.x + map_size.x, rz), Color(0.22, 0.25, 0.30), road_px)
+				draw_line(Vector2(town_left_x, rz), Vector2(town_right_x, rz), Color(0.22, 0.25, 0.30), road_px)
 
 		# Hillside terrace roads & ramps (once unlocked)
 		if hill_built:
-			var hill_road_px: float = 14.0 * scale_f
-			for hz in [-133.0, -169.0]:
+			var hill_road_px: float = 18.0 * scale_f
+			for hz in [-183.0, -229.0]:
 				var hy: float = _w2s(Vector3(0.0, 0.0, hz), origin, scale_f).y
-				draw_line(Vector2(origin.x + 3.0, hy), Vector2(origin.x + map_size.x - 3.0, hy), Color(0.28, 0.31, 0.37), hill_road_px)
-			for rx in [-80.0, 80.0]:
-				draw_line(_w2s(Vector3(rx, 0.0, -96.0), origin, scale_f), _w2s(Vector3(rx, 0.0, -133.0), origin, scale_f), Color(0.30, 0.34, 0.40), hill_road_px)
-			for rx in [-120.0, 0.0, 120.0]:
-				draw_line(_w2s(Vector3(rx, 0.0, -133.0), origin, scale_f), _w2s(Vector3(rx, 0.0, -169.0), origin, scale_f), Color(0.34, 0.38, 0.45), hill_road_px)
+				draw_line(Vector2(town_left_x + 3.0, hy), Vector2(town_right_x - 3.0, hy), Color(0.28, 0.31, 0.37), hill_road_px)
+			for rx in [-116.0, 116.0]:
+				draw_line(_w2s(Vector3(rx, 0.0, -136.0), origin, scale_f), _w2s(Vector3(rx, 0.0, -183.0), origin, scale_f), Color(0.30, 0.34, 0.40), hill_road_px)
+			for rx in [-174.0, 0.0, 174.0]:
+				draw_line(_w2s(Vector3(rx, 0.0, -183.0), origin, scale_f), _w2s(Vector3(rx, 0.0, -229.0), origin, scale_f), Color(0.34, 0.38, 0.45), hill_road_px)
 
 		# Rectangular 4x4 block pads & landmark labels (with 2-block City Hall campus!)
 		var blk_px_x: float = TownBuilder.BLOCK_SIZE_X * scale_f
@@ -402,8 +443,8 @@ class TownMapCanvas extends Control:
 				if gx == 2 and gz == 3:
 					continue
 				if gx == 2 and gz == 2:
-					var ch_tl := _w2s(Vector3(8.0, 0.0, 8.0), origin, scale_f)
-					var ch_br := _w2s(Vector3(72.0, 0.0, 88.0), origin, scale_f)
+					var ch_tl := _w2s(Vector3(10.0, 0.0, 10.0), origin, scale_f)
+					var ch_br := _w2s(Vector3(106.0, 0.0, 126.0), origin, scale_f)
 					draw_rect(Rect2(ch_tl, ch_br - ch_tl), Color(0.36, 0.34, 0.22))
 					var ch_c := (ch_tl + ch_br) * 0.5
 					draw_string(font, ch_c + Vector2(-34.0, 4.0), "CITY HALL", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1.0, 0.94, 0.55))
@@ -443,13 +484,23 @@ class TownMapCanvas extends Control:
 					affordable = GameState.can_afford(c)
 					tag += " $%d" % c
 			elif ztype == "city_upgrade":
-				if bool(GameState.city_improvements[zid]):
+				var cst: String = GameState.get_city_state(zid)
+				var ccfg: Dictionary = GameConfig.CITY_IMPROVEMENTS[zid]
+				if cst == "built":
 					tag += " OK"
 					col = Color(0.32, 0.84, 1.0)
+				elif cst == "under_construction":
+					tag += " %d/%d" % [int(GameState.city_stone_delivered[zid]), int(ccfg["stone_cost"])]
+					col = Color(1.0, 0.68, 0.16)
 				else:
-					var c: int = int(GameConfig.CITY_IMPROVEMENTS[zid]["cost"])
-					affordable = GameState.can_afford(c)
-					tag += " $%d" % c
+					var req: String = str(ccfg.get("requires", ""))
+					if not req.is_empty() and not bool(GameState.city_improvements.get(req, false)):
+						tag += " LOCKED"
+						col = Color(0.48, 0.52, 0.60)
+					else:
+						var c: int = int(ccfg["cost"])
+						affordable = GameState.can_afford(c)
+						tag += " $%d" % c
 			elif ztype == "vehicle_bay":
 				if bool(GameState.unlocked_vehicles[zid]):
 					tag = "SWAP"
@@ -476,13 +527,14 @@ class TownMapCanvas extends Control:
 		for d in GameState.active_dropoff_positions:
 			var sp := _w2s(d["pos"], origin, scale_f)
 			var ex: bool = bool(d["express"])
-			var col: Color = Color(1.0, 0.84, 0.16) if ex else Color(0.22, 0.96, 0.48)
-			draw_circle(sp, 8.0 if ex else 6.5, col)
-			draw_arc(sp, 10.5, 0.0, TAU, 16, col, 2.0)
+			var pz: bool = bool(d.get("pizza", false))
+			var col: Color = Color(1.0, 0.34, 0.16) if pz else (Color(1.0, 0.84, 0.16) if ex else Color(0.22, 0.96, 0.48))
+			draw_circle(sp, 9.0 if pz else (8.0 if ex else 6.5), col)
+			draw_arc(sp, 11.5 if pz else 10.5, 0.0, TAU, 16, col, 2.0)
 			_click_targets.append({
 				"screen": sp,
 				"pos": d["pos"],
-				"label": "Gold Express Dropoff" if ex else "Mail Dropoff",
+				"label": "Hot Pizza Dropoff" if pz else ("Gold Express Dropoff" if ex else "Mail Dropoff"),
 				"color": col,
 			})
 

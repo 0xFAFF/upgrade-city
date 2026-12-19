@@ -23,15 +23,25 @@ func setup(p_town: TownBuilder, p_car: CarController, p_cam: ChaseCamera) -> voi
 
 	town.zone_triggered.connect(_on_zone_triggered)
 	GameState.vehicle_changed.connect(_on_vehicle_changed)
+	GameState.trailer_changed.connect(func(_has: bool) -> void: _on_vehicle_changed(""))
 
 	# Start with a full load of mail and exact matching dropoff count
 	var initial_mail: int = GameState.refill_cargo()
 	_spawn_dropoffs(initial_mail)
 
 
+func _clear_all_dropoffs() -> void:
+	for idx in _active_indices:
+		(town.house_dropoffs[idx]["zone"] as DriveThruZone).set_zone_active(false)
+	_active_indices.clear()
+	_sync_map_dropoffs()
+
+
 func _on_vehicle_changed(_vehicle_id: String) -> void:
-	# If swapping to a smaller vehicle clamped cargo down, deactivate excess dropoffs
-	while _active_indices.size() > GameState.cargo:
+	if GameState.active_cargo_type == "pizza":
+		return
+	var target_mail: int = GameState.cargo if GameState.active_cargo_type == "mail" else 0
+	while _active_indices.size() > target_mail:
 		var idx: int = _active_indices.pop_back()
 		(town.house_dropoffs[idx]["zone"] as DriveThruZone).set_zone_active(false)
 	_sync_map_dropoffs()
@@ -68,24 +78,82 @@ func _sync_map_dropoffs() -> void:
 		GameState.active_dropoff_positions.append({
 			"pos": entry["pad_pos"],
 			"express": dz.is_express,
+			"pizza": dz.is_pizza,
 		})
 
 
 func _on_zone_triggered(zone: DriveThruZone, triggering_car: CarController) -> void:
 	match zone.zone_type:
 		"pickup":
-			var added: int = GameState.refill_cargo()
+			var pres: Dictionary = GameState.pickup_cargo("mail")
+			var added: int = int(pres["added"])
+			if bool(pres["switched_job"]):
+				_clear_all_dropoffs()
 			if added > 0:
 				_spawn_dropoffs(added)
 				AudioSynth.play_pickup(added)
-				popup_spawned.emit("LOADED +%d MAIL (%d/%d)" % [added, GameState.cargo, GameState.get_max_load()], Color(0.45, 0.85, 1.0))
+				popup_spawned.emit("LOADED +%d MAIL (%d/%d)" % [added, GameState.cargo, GameState.get_max_units_for_type("mail")], Color(0.45, 0.85, 1.0))
 			else:
 				AudioSynth.play_blip(360.0, 0.06)
+
+		"pizza_pickup":
+			if town.house_dropoffs.is_empty():
+				return
+			_clear_all_dropoffs()
+			var idx: int = _rng.randi_range(0, town.house_dropoffs.size() - 1)
+			var entry: Dictionary = town.house_dropoffs[idx]
+			var target_pos: Vector3 = entry["pad_pos"]
+			var dist: float = zone.global_position.distance_to(target_pos)
+			var duration: float = clampf(dist / 16.0 + 4.0, 9.0, 32.0)
+			GameState.start_pizza_job(duration)
+			var dz: DriveThruZone = entry["zone"]
+			dz.set_zone_active(true, false, true)
+			_active_indices.append(idx)
+			_sync_map_dropoffs()
+			AudioSynth.play_pickup(2)
+			popup_spawned.emit("HOT PIZZA! %.1fs — Deliver fast! ($%d max)" % [duration, GameState.get_pizza_current_reward()], Color(1.0, 0.45, 0.18))
+
+		"stone_pickup":
+			var sres: Dictionary = GameState.pickup_cargo("stone")
+			if bool(sres["switched_job"]):
+				_clear_all_dropoffs()
+			var added: int = int(sres["added"])
+			if added > 0:
+				AudioSynth.play_pickup(added)
+				popup_spawned.emit("LOADED +%d STONE (%d/%d) — Haul to City Hall!" % [added, GameState.cargo, GameState.get_max_units_for_type("stone")], Color(0.95, 0.86, 0.48))
+			else:
+				AudioSynth.play_blip(340.0, 0.06)
+
+		"buy_trailer":
+			var tr_res: String = GameState.try_buy_trailer()
+			if tr_res == "purchased":
+				AudioSynth.play_upgrade()
+			elif tr_res == "insufficient":
+				AudioSynth.play_denied()
+				popup_spawned.emit("Need $%d for Flatbed Trailer" % GameConfig.TRAILER_COST, Color(1.0, 0.45, 0.40))
+
+		"sell_trailer":
+			if GameState.try_sell_trailer():
+				AudioSynth.play_delivery(2, false)
+			else:
+				AudioSynth.play_blip(300.0, 0.06)
 
 		"dropoff":
 			if GameState.cargo <= 0:
 				AudioSynth.play_denied()
-				popup_spawned.emit("OUT OF MAIL! Hit Post Office", Color(1.0, 0.50, 0.35))
+				popup_spawned.emit("OUT OF CARGO! Hit Post Office or Pizza Parlor", Color(1.0, 0.50, 0.35))
+				return
+			if GameState.active_cargo_type == "pizza" and zone.is_pizza:
+				var pizza_pay: int = GameState.complete_pizza_job()
+				AudioSynth.play_delivery(4, true)
+				_launch_mail_parcel(triggering_car.global_position, zone)
+				popup_spawned.emit("HOT PIZZA DELIVERED! +$%d" % pizza_pay, Color(1.0, 0.58, 0.18))
+				zone.set_zone_active(false)
+				for i in range(town.house_dropoffs.size()):
+					if town.house_dropoffs[i]["zone"] == zone:
+						_active_indices.erase(i)
+						break
+				_sync_map_dropoffs()
 				return
 			var res: Dictionary = GameState.consume_one_cargo(zone.is_express)
 			if bool(res["delivered"]):
@@ -143,17 +211,31 @@ func _on_zone_triggered(zone: DriveThruZone, triggering_car: CarController) -> v
 					popup_spawned.emit("Need $%d for %s" % [cfg["cost"], cfg["name"]], Color(1.0, 0.45, 0.40))
 
 		"city_upgrade":
-			if bool(GameState.city_improvements[zone.zone_id]):
-				return
 			var cfg: Dictionary = GameConfig.CITY_IMPROVEMENTS[zone.zone_id]
-			if GameState.try_buy_city_improvement(zone.zone_id):
-				AudioSynth.play_city_upgrade()
-				popup_spawned.emit("BUILT %s!" % cfg["name"], cfg["color"])
-				if camera:
-					camera.add_shake(0.32)
-			else:
-				AudioSynth.play_denied()
-				popup_spawned.emit("Need $%d for %s" % [cfg["cost"], cfg["short"]], Color(1.0, 0.45, 0.40))
+			var status: String = GameState.try_buy_city_improvement(zone.zone_id)
+			match status:
+				"started_construction":
+					AudioSynth.play_upgrade()
+					popup_spawned.emit("CONSTRUCTION STARTED: Deliver %d Stone from Quarry!" % int(cfg["stone_cost"]), cfg["color"])
+				"delivered_stone":
+					AudioSynth.play_delivery(3, false)
+					popup_spawned.emit("%s STONE: %d / %d" % [cfg["short"], int(GameState.city_stone_delivered[zone.zone_id]), int(cfg["stone_cost"])], Color(1.0, 0.84, 0.25))
+					if camera:
+						camera.add_shake(0.14)
+				"completed":
+					AudioSynth.play_city_upgrade()
+					popup_spawned.emit("BUILT %s!" % cfg["name"], cfg["color"])
+					if camera:
+						camera.add_shake(0.32)
+				"need_stone":
+					AudioSynth.play_denied()
+					popup_spawned.emit("Bring Stone from West Quarry (%d/%d)!" % [int(GameState.city_stone_delivered[zone.zone_id]), int(cfg["stone_cost"])], Color(1.0, 0.62, 0.30))
+				"requires_prev":
+					AudioSynth.play_denied()
+					popup_spawned.emit("Requires Town Lv.2 upgrade first!", Color(1.0, 0.50, 0.32))
+				"insufficient_money":
+					AudioSynth.play_denied()
+					popup_spawned.emit("Need $%d permit for %s" % [int(cfg["cost"]), cfg["short"]], Color(1.0, 0.45, 0.40))
 
 		"stunt_ring":
 			GameState.add_money(35, true)
@@ -209,6 +291,15 @@ func _process(delta: float) -> void:
 			node.queue_free()
 			_flying_parcels.remove_at(i)
 
+	# Pizza countdown timer — money drops with time remaining until canceled at 0
+	if GameState.active_cargo_type == "pizza" and GameState.cargo > 0:
+		GameState.pizza_time_remaining = maxf(0.0, GameState.pizza_time_remaining - delta)
+		if GameState.pizza_time_remaining <= 0.0:
+			GameState.cancel_pizza_job()
+			_clear_all_dropoffs()
+			AudioSynth.play_denied()
+			popup_spawned.emit("PIZZA COLD! Delivery Canceled!", Color(1.0, 0.32, 0.22))
+
 	# Update 3D waypoint arrow above the car
 	if car == null:
 		return
@@ -220,6 +311,15 @@ func _process(delta: float) -> void:
 			car.update_waypoint_indicator(GameState.manual_waypoint_pos, GameState.manual_waypoint_color, true)
 			return
 
+	if GameState.active_cargo_type == "stone" and GameState.cargo > 0:
+		# Point toward any active construction site at City Hall
+		for z in GameState.map_zones:
+			if str(z["type"]) == "city_upgrade" and GameState.get_city_state(str(z["id"])) == "under_construction":
+				car.update_waypoint_indicator(Vector3(z["pos"]), Color(0.98, 0.64, 0.16), true)
+				return
+		car.update_waypoint_indicator(Vector3.ZERO, Color.WHITE, false)
+		return
+
 	if GameState.cargo <= 0:
 		car.update_waypoint_indicator(GameState.post_office_pos, Color(0.25, 0.72, 1.0), true)
 		return
@@ -228,6 +328,7 @@ func _process(delta: float) -> void:
 	var best_pos: Vector3 = Vector3.ZERO
 	var best_dist: float = INF
 	var best_express: bool = false
+	var best_pizza: bool = false
 	for idx in _active_indices:
 		var entry: Dictionary = town.house_dropoffs[idx]
 		var ppos: Vector3 = entry["pad_pos"]
@@ -235,10 +336,12 @@ func _process(delta: float) -> void:
 		if d < best_dist:
 			best_dist = d
 			best_pos = ppos
-			best_express = (entry["zone"] as DriveThruZone).is_express
+			var dz: DriveThruZone = entry["zone"]
+			best_express = dz.is_express
+			best_pizza = dz.is_pizza
 
 	if best_dist < INF:
-		var col: Color = Color(1.0, 0.84, 0.16) if best_express else Color(0.24, 0.96, 0.48)
+		var col: Color = Color(1.0, 0.36, 0.16) if best_pizza else (Color(1.0, 0.84, 0.16) if best_express else Color(0.24, 0.96, 0.48))
 		car.update_waypoint_indicator(best_pos, col, true)
 	else:
 		car.update_waypoint_indicator(Vector3.ZERO, Color.WHITE, false)

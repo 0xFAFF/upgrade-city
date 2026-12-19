@@ -19,7 +19,7 @@ var _shake_amount: float = 0.0
 
 
 func _ready() -> void:
-	far = 380.0
+	far = 560.0
 	fov = 68.0
 
 
