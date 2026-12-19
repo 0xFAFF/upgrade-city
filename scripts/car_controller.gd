@@ -832,14 +832,16 @@ func _physics_process(delta: float) -> void:
 		var gear_min_spd: float = eff_top_speed * low_frac * 0.80
 		var gear_max_spd: float = eff_top_speed * high_frac
 		var band: float = maxf(3.0, gear_max_spd - gear_min_spd)
-		var raw_rpm: float = (forward_speed - gear_min_spd) / band
+		var raw_rpm: float = (speed_mps - gear_min_spd) / band
 
-		if raw_rpm >= 0.94 and throttle_in > 0.15 and current_gear < max_gears:
+		# TCU shift inhibit: hold gear while rear tires are sliding so torque stays constant mid-drift
+		if raw_rpm >= 0.94 and throttle_in > 0.15 and current_gear < max_gears and not any_rear_sliding:
 			_redline_timer += delta
 		else:
 			_redline_timer = move_toward(_redline_timer, 0.0, delta * 2.5)
 
-		if raw_rpm < 0.20 and current_gear > 1:
+		var downshift_rpm: float = 0.05 if any_rear_sliding else 0.20
+		if raw_rpm < downshift_rpm and current_gear > 1:
 			_low_rpm_timer += delta
 		else:
 			_low_rpm_timer = 0.0
