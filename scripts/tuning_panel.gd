@@ -5,6 +5,7 @@ extends CanvasLayer
 ## Lets you dial in base stats while driving and copy the tuned values to clipboard.
 
 signal copy_feedback(text: String, color: Color)
+signal ai_demo_requested()
 
 const SLIDERS: Array[Dictionary] = [
 	{"key": "top_speed",           "label": "Top Speed (m/s)",     "min": 10.0,  "max": 100.0,  "step": 0.5},
@@ -35,6 +36,7 @@ var is_open: bool = false
 var _panel: PanelContainer
 var _title_lbl: Label
 var _viz_btn: Button
+var _ai_btn: Button
 var _telemetry_lbl: Label
 var _sliders_by_key: Dictionary = {}
 var _values_by_key: Dictionary = {}
@@ -132,9 +134,16 @@ func _build_ui() -> void:
 	_viz_btn.pressed.connect(func() -> void:
 		if car != null:
 			car.show_force_debug = not car.show_force_debug
-			_viz_btn.text = "Force Arrows: ON" if car.show_force_debug else "Force Arrows: OFF"
+			set_force_viz_state(car.show_force_debug)
 	)
 	viz_row.add_child(_viz_btn)
+
+	_ai_btn = Button.new()
+	_ai_btn.text = "AI Demo (F6): OFF"
+	_ai_btn.focus_mode = Control.FOCUS_NONE
+	_ai_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_ai_btn.pressed.connect(func() -> void: ai_demo_requested.emit())
+	viz_row.add_child(_ai_btn)
 
 	var legend := Label.new()
 	legend.text = "Ring: GRN=Static ORG=Pre-Slip RED=Dyn | CYAN=Lat YEL=Drive"
@@ -223,6 +232,16 @@ func _build_ui() -> void:
 		copy_feedback.emit("Copied %s stats to clipboard!" % GameState.get_vehicle_cfg()["name"], Color(0.35, 1.0, 0.55))
 	)
 	foot.add_child(copy_btn)
+
+
+func set_force_viz_state(active: bool) -> void:
+	if _viz_btn != null:
+		_viz_btn.text = "Force Arrows: ON" if active else "Force Arrows: OFF"
+
+
+func set_ai_demo_state(active: bool) -> void:
+	if _ai_btn != null:
+		_ai_btn.text = "AI Demo (F6): ON" if active else "AI Demo (F6): OFF"
 
 
 func _fmt(v: float, step_f: float) -> String:

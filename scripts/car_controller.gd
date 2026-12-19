@@ -41,6 +41,12 @@ var _shift_recovery: float = 1.0
 var _redline_timer: float = 0.0
 var _low_rpm_timer: float = 0.0
 var _pending_reset: String = ""
+var _pending_teleport: Dictionary = {}
+var ai_control_enabled: bool = false
+var ai_throttle: float = 0.0
+var ai_brake: float = 0.0
+var ai_steer: float = 0.0
+var ai_handbrake: bool = false
 var show_force_debug: bool = false
 var wheel_sliding_state: Array[bool] = [false, false, false, false]
 var wheel_slip_angles: Array[float] = [0.0, 0.0, 0.0, 0.0]
@@ -448,7 +454,31 @@ func respawn_at_spawn() -> void:
 	AudioSynth.play_blip(320.0, 0.12)
 
 
+func teleport_to(pos: Vector3, yaw: float, lin_vel: Vector3 = Vector3.ZERO) -> void:
+	_pending_teleport = {"pos": pos, "yaw": yaw, "vel": lin_vel}
+	sleeping = false
+	steer_input_smoothed = 0.0
+	wheel_sliding_state = [false, false, false, false]
+	wheel_slip_angles = [0.0, 0.0, 0.0, 0.0]
+	wheel_lat_speeds = [0.0, 0.0, 0.0, 0.0]
+	current_gear = 1
+	_shift_cooldown = 0.0
+	_shift_recovery = 1.0
+	_redline_timer = 0.0
+	_low_rpm_timer = 0.0
+	boost_timer = 0.0
+
+
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	if not _pending_teleport.is_empty():
+		var pos: Vector3 = _pending_teleport["pos"]
+		var yaw: float = float(_pending_teleport["yaw"])
+		var vel: Vector3 = _pending_teleport["vel"]
+		state.transform = Transform3D(Basis(Vector3.UP, yaw), pos)
+		state.linear_velocity = vel
+		state.angular_velocity = Vector3.ZERO
+		_pending_teleport.clear()
+		return
 	if _pending_reset.is_empty():
 		return
 	if _pending_reset == "respawn":
@@ -475,10 +505,10 @@ func _physics_process(delta: float) -> void:
 	if _cfg.is_empty():
 		return
 
-	var throttle_in: float = Input.get_action_strength("accelerate")
-	var brake_in: float = Input.get_action_strength("brake")
-	var steer_raw: float = Input.get_action_strength("steer_left") - Input.get_action_strength("steer_right")
-	var handbrake_in: bool = Input.is_action_pressed("handbrake")
+	var throttle_in: float = clampf(ai_throttle, 0.0, 1.0) if ai_control_enabled else Input.get_action_strength("accelerate")
+	var brake_in: float = clampf(ai_brake, 0.0, 1.0) if ai_control_enabled else Input.get_action_strength("brake")
+	var steer_raw: float = clampf(ai_steer, -1.0, 1.0) if ai_control_enabled else (Input.get_action_strength("steer_left") - Input.get_action_strength("steer_right"))
+	var handbrake_in: bool = ai_handbrake if ai_control_enabled else Input.is_action_pressed("handbrake")
 
 	var basis_x: Vector3 = global_transform.basis.x
 	var basis_y: Vector3 = global_transform.basis.y
@@ -499,17 +529,24 @@ func _physics_process(delta: float) -> void:
 	var gear_ratio: float = clampf(float(maxi(current_gear, 1) - 1) / maxf(1.0, float(max_gears - 1)), 0.0, 1.0)
 	var high_gear_damp: float = maxf(speed_ratio, gear_ratio * 0.85)
 
-	# Steering becomes progressively calmer & less touchy as gears/speed climb
+	var body_lat: float = linear_velocity.dot(basis_x)
+	var body_slip_rad: float = atan2(body_lat, maxf(2.0, absf(forward_speed)))
+	var counter_amt: float = clampf(-steer_raw * signf(body_slip_rad), 0.0, 1.0) * clampf(absf(body_slip_rad) / 0.22, 0.0, 1.0)
+	var eff_damp: float = high_gear_damp * (1.0 - counter_amt)
+
+	# Steering becomes progressively calmer & less touchy as gears/speed climb,
+	# while countersteering into a slide unlocks full mechanical lock & snappy catch rate.
 	var steer_rate_lo: float = float(_cfg["steer_rate_low"])
 	var steer_rate_hi: float = float(_cfg["steer_rate_high"])
 	var max_steer_lo: float = float(_cfg["max_steer_low"])
 	var max_steer_hi: float = float(_cfg["max_steer_high"])
 
-	var turn_in_rate: float = lerpf(steer_rate_lo, steer_rate_hi, high_gear_damp) * clampf(0.85 + 0.15 * eff_handling, 0.85, 1.25)
-	var steer_rate: float = turn_in_rate if absf(steer_raw) > 0.05 else 9.5
+	var turn_in_rate: float = lerpf(steer_rate_lo, steer_rate_hi, eff_damp) * clampf(0.85 + 0.15 * eff_handling, 0.85, 1.25)
+	var reversing_steer: bool = absf(steer_raw) <= 0.05 or (steer_raw * steer_input_smoothed < 0.0)
+	var steer_rate: float = maxf(turn_in_rate, 9.5) if reversing_steer else turn_in_rate
 	steer_input_smoothed = move_toward(steer_input_smoothed, steer_raw, steer_rate * delta)
 
-	var max_steer_deg: float = lerpf(max_steer_lo, max_steer_hi, high_gear_damp) * clampf(0.88 + 0.12 * eff_handling, 0.88, 1.22)
+	var max_steer_deg: float = lerpf(max_steer_lo, max_steer_hi, eff_damp) * clampf(0.88 + 0.12 * eff_handling, 0.88, 1.22)
 	var steer_rad: float = deg_to_rad(max_steer_deg) * steer_input_smoothed
 
 	# Brake lights
@@ -680,9 +717,13 @@ func _physics_process(delta: float) -> void:
 		var w_break_lat: float = break_lat * thresh_scale
 		var w_regrip_lat: float = regrip_lat * thresh_scale
 
-		var static_long_limit: float = eff_grip * surf_grip * static_fric * surf_slip_mult * 14.0
-		var wheelspin_break: bool = (not is_front) and throttle_in > 0.05 and drive_accel > static_long_limit
-		var wheelspin_clear: bool = (not wheelspin_break) and drive_accel < static_long_limit * 0.78
+		var static_lat_limit: float = maxf(0.1, eff_grip * surf_grip * static_fric * surf_slip_mult * 20.0)
+		var static_long_limit: float = maxf(0.1, eff_grip * surf_grip * static_fric * surf_slip_mult * 14.0)
+		var lat_load: float = minf(abs_v_lat * 11.5 * eff_grip * surf_grip * static_fric, static_lat_limit) / static_lat_limit
+		var long_load: float = (maxf(0.0, drive_accel) / static_long_limit) * (1.0 + rear_throttle_slip)
+		var traction_load: float = Vector2(lat_load, long_load).length() if (not is_front and throttle_in > 0.05) else 0.0
+		var wheelspin_break: bool = traction_load > 1.0
+		var wheelspin_clear: bool = traction_load < 0.78
 
 		if handbrake_in and not is_front:
 			wheel_sliding_state[i] = true
@@ -700,11 +741,15 @@ func _physics_process(delta: float) -> void:
 			if not is_front:
 				any_rear_sliding = true
 				mu *= clampf(1.0 - throttle_in * rear_throttle_slip, 0.10, 1.0)
+				if handbrake_in:
+					mu *= 0.65
+					if absf(forward_speed) > 1.0:
+						drive_accel -= signf(forward_speed) * 6.5
 		else:
 			# Linear ramp partway toward dynamic friction as slip nears breakaway (65%..100%), then snaps fully to dynamic!
 			var slip_progress: float = maxf(
-				slip_angle_deg / maxf(0.1, w_break_ang),
-				abs_v_lat / maxf(0.1, w_break_lat)
+				maxf(slip_angle_deg / maxf(0.1, w_break_ang), abs_v_lat / maxf(0.1, w_break_lat)),
+				traction_load
 			)
 			static_lead_blend = clampf((slip_progress - 0.65) / 0.35, 0.0, 1.0)
 			var pre_slide_fric: float = lerpf(static_fric, lerpf(static_fric, dynamic_fric, 0.55), static_lead_blend)
