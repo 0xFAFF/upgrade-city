@@ -28,6 +28,12 @@ var _slip_samples: Array[float] = []
 var _radius_err_samples: Array[float] = []
 var _speed_samples: Array[float] = []
 var _yaw_rate_samples: Array[float] = []
+var _steer_samples: Array[float] = []
+var _throttle_samples: Array[float] = []
+var _countersteer_time: float = 0.0
+var _max_radius_err: float = 0.0
+var _min_dist: float = 999.0
+var _max_dist: float = 0.0
 var _rear_dyn_time: float = 0.0
 var _front_dyn_time: float = 0.0
 var _clean_drift_time: float = 0.0
@@ -65,6 +71,12 @@ func start_scenario(car: CarController, scen: String, origin: Vector3 = Vector3.
 	_radius_err_samples.clear()
 	_speed_samples.clear()
 	_yaw_rate_samples.clear()
+	_steer_samples.clear()
+	_throttle_samples.clear()
+	_countersteer_time = 0.0
+	_max_radius_err = 0.0
+	_min_dist = 999.0
+	_max_dist = 0.0
 	_rear_dyn_time = 0.0
 	_front_dyn_time = 0.0
 	_clean_drift_time = 0.0
@@ -100,10 +112,10 @@ func start_scenario(car: CarController, scen: String, origin: Vector3 = Vector3.
 		"skidpad_r24":
 			target_radius = 24.0
 			turn_sign = 1.0
-			target_slip_deg = 28.0
-			target_drift_speed = 19.5
-			entry_speed = 21.0
-			sustain_duration = 8.0
+			target_slip_deg = 26.0
+			target_drift_speed = 18.0
+			entry_speed = 20.0
+			sustain_duration = 11.0
 			recover_duration = 2.5
 			allow_handbrake = true
 			center = origin
@@ -117,9 +129,9 @@ func start_scenario(car: CarController, scen: String, origin: Vector3 = Vector3.
 			target_radius = 24.0
 			turn_sign = 1.0
 			target_slip_deg = 26.0
-			target_drift_speed = 21.0
+			target_drift_speed = 20.5
 			entry_speed = 22.0
-			sustain_duration = 6.0
+			sustain_duration = 9.0
 			recover_duration = 2.0
 			allow_handbrake = false
 			center = origin
@@ -254,12 +266,14 @@ func _step_skidpad(
 		if rear_sliding and abs_slip_deg >= 14.0:
 			_initiated = true
 			_init_time = phase_time
+			_prev_circle_angle = atan2(-rel.z, rel.x)
 			phase = "sustain"
 			phase_time = 0.0
 		elif phase_time >= (1.6 if not allow_handbrake else 0.85):
 			# Proceed to sustain anyway so we measure what happened
 			_initiated = rear_sliding
 			_init_time = phase_time if rear_sliding else -1.0
+			_prev_circle_angle = atan2(-rel.z, rel.x)
 			phase = "sustain"
 			phase_time = 0.0
 		return
@@ -271,11 +285,21 @@ func _step_skidpad(
 		if front_sliding:
 			_front_dyn_time += delta
 
+		# Track cumulative orbit angle around the red cube (+CCW when turn_sign = +1)
+		var cur_circle_angle: float = atan2(-rel.z, rel.x)
+		var d_ang: float = wrapf(cur_circle_angle - _prev_circle_angle, -PI, PI)
+		_accum_arc_rad += d_ang * turn_sign
+		_prev_circle_angle = cur_circle_angle
+
 		var is_clean: bool = rear_sliding and abs_slip_deg >= 12.0 and abs_slip_deg <= 52.0 and speed >= 9.0
 		if is_clean:
 			_clean_drift_time += delta
 			_slip_samples.append(abs_slip_deg)
-		_radius_err_samples.append(absf(radial_err))
+		var abs_rad_err: float = absf(radial_err)
+		_radius_err_samples.append(abs_rad_err)
+		_max_radius_err = maxf(_max_radius_err, abs_rad_err)
+		_min_dist = minf(_min_dist, dist)
+		_max_dist = maxf(_max_dist, dist)
 		_speed_samples.append(speed)
 		_yaw_rate_samples.append(absf(yaw_rate))
 
@@ -283,23 +307,42 @@ func _step_skidpad(
 			_spun_out = true
 			_spinout_time = _sustain_time
 
-		# Drift angle + radius control
-		var desired_slip_deg: float = clampf(target_slip_deg + radial_err * 0.65, 18.0, 38.0)
-		var target_slip: float = deg_to_rad(desired_slip_deg) * turn_sign
-		var target_yaw: float = (speed / target_radius) * turn_sign
+		# True circle-orbit drift controller (coupled steering + throttle):
+		# vel_heading_err > 0 means velocity points outward from the circle; < 0 means inward toward cube.
+		var horiz_vel := Vector3(car.linear_velocity.x, 0.0, car.linear_velocity.z)
+		var vel_dir: Vector3 = horiz_vel.normalized() if horiz_vel.length_squared() > 0.25 else fwd
+		var vel_heading_err: float = _signed_angle_xz(vel_dir, tangent) * turn_sign
+		# If radial_err > 0 (too far from cube), aim velocity slightly inward (negative vel_heading_err).
+		var desired_vel_err: float = clampf(-radial_err * 0.075, -0.40, 0.40)
+		# curve_need > 0 => drifting too wide / pointing outward -> tighten turn (ease throttle, slightly deeper angle)
+		# curve_need < 0 => spiraling too close to cube -> widen arc (more throttle + more countersteer out of turn)
+		var curve_need: float = clampf((vel_heading_err - desired_vel_err) * 1.9, -1.0, 1.0)
 
-		# Positive (target_slip - signed_slip) -> steer MORE into turn (+turn_sign)
-		# Negative (target_slip - signed_slip) -> countersteer (-turn_sign)
+		var desired_slip_deg: float = clampf(target_slip_deg + curve_need * 8.0, 15.0, 37.0)
+		var target_slip: float = deg_to_rad(desired_slip_deg) * turn_sign
+		var target_yaw: float = (speed / maxf(10.0, target_radius)) * turn_sign
+
+		# Steering: countersteer out of the turn to continue the drift;
+		# critically damped PD on slip angle & yaw rate prevents wobble.
+		var ff_steer: float = -signed_slip * 0.85
 		var slip_err: float = target_slip - signed_slip
-		var steer_cmd: float = slip_err * 2.4 - (yaw_rate - target_yaw) * 0.55
+		var steer_cmd: float = ff_steer + slip_err * 2.4 - (yaw_rate - target_yaw) * 0.65
 		car.ai_steer = clampf(steer_cmd, -1.0, 1.0)
 
-		# Throttle modulation: hold power in sweet spot, feather if over-rotating
-		var over_angle: float = maxf(0.0, abs_slip_deg - 36.0) / 24.0
-		var speed_err: float = target_drift_speed - speed
-		var base_throt: float = clampf(0.78 + speed_err * 0.08, 0.35, 1.0)
-		car.ai_throttle = clampf(base_throt * (1.0 - over_angle * 0.75), 0.15, 1.0)
+		# Throttle: increasing throttle pushes car forward & lowers rear friction slightly to widen/sustain drift;
+		# easing throttle tightens the arc and prevents spinout.
+		var base_spd: float = clampf(GameState.get_effective_top_speed() * 0.62, 18.0, 24.5)
+		var desired_speed: float = clampf(base_spd - curve_need * 6.5, 11.5, GameState.get_effective_top_speed() * 0.92)
+		var over_angle: float = maxf(0.0, abs_slip_deg - 36.0) / 22.0
+		var speed_err: float = desired_speed - speed
+		var base_throt: float = clampf(0.66 + speed_err * 0.14, 0.15, 1.0)
+		car.ai_throttle = clampf(base_throt * (1.0 - over_angle * 0.70), 0.12, 1.0)
 		car.ai_brake = 0.0
+
+		_steer_samples.append(car.ai_steer * turn_sign)
+		_throttle_samples.append(car.ai_throttle)
+		if car.ai_steer * turn_sign < -0.05:
+			_countersteer_time += delta
 
 		# Only tap handbrake if rear completely dropped out of slide in handbrake-allowed mode
 		var need_retrigger: bool = allow_handbrake and (not rear_sliding) and abs_slip_deg < 10.0 and _hb_cooldown <= 0.0 and phase_time > 0.4
@@ -607,6 +650,11 @@ func _finalize_metrics() -> void:
 	var std_slip: float = _stddev(_slip_samples, avg_slip)
 	var avg_rad_err: float = _mean(_radius_err_samples)
 	var avg_spd: float = _mean(_speed_samples)
+	var avg_steer: float = _mean(_steer_samples)
+	var avg_throttle: float = _mean(_throttle_samples)
+	var std_throttle: float = _stddev(_throttle_samples, avg_throttle)
+	var orbit_deg: float = rad_to_deg(_accum_arc_rad)
+	var countersteer_ratio: float = _countersteer_time / maxf(0.01, _sustain_time)
 	var sustain_ratio: float = _clean_drift_time / maxf(0.01, _sustain_time)
 	var front_dyn_ratio: float = _front_dyn_time / maxf(0.01, _sustain_time)
 	var rear_dyn_ratio: float = _rear_dyn_time / maxf(0.01, _sustain_time)
@@ -622,9 +670,29 @@ func _finalize_metrics() -> void:
 			if _weave_rear_break:
 				score -= 25.0
 		score = clampf(score, 0.0, 100.0)
+	elif scenario in ["skidpad_r24", "power_slide"]:
+		# Fixed-radius orbit drift score:
+		# Heavily rewards completing a full 360° circle around the red cube while holding
+		# a tight fixed distance (radErr < 2m), sustaining clean rear-sliding drift, and clean recovery.
+		var target_orbit: float = 360.0 if scenario == "skidpad_r24" else 270.0
+		var s_orbit: float = clampf(orbit_deg / target_orbit, 0.0, 1.0) * 24.0
+		var s_rad_avg: float = clampf(1.0 - avg_rad_err / 6.0, 0.0, 1.0) * 22.0
+		var s_rad_max: float = clampf(1.0 - _max_radius_err / 10.0, 0.0, 1.0) * 8.0
+		var s_sustain: float = clampf(sustain_ratio, 0.0, 1.0) * 22.0
+		var s_angle: float = clampf(1.0 - absf(avg_slip - target_slip_deg) / 16.0, 0.0, 1.0) * 8.0 if not _slip_samples.is_empty() else 0.0
+		var s_smooth: float = clampf(1.0 - std_slip / 12.0, 0.0, 1.0) * 6.0 if not _slip_samples.is_empty() else 0.0
+		var s_front: float = clampf(1.0 - front_dyn_ratio * 1.4, 0.0, 1.0) * 5.0
+		var s_recover: float = (5.0 * clampf(1.0 - _recover_time / 2.2, 0.2, 1.0)) if _recovered else 0.0
+		score = s_orbit + s_rad_avg + s_rad_max + s_sustain + s_angle + s_smooth + s_front + s_recover
+		if _spun_out:
+			score *= 0.25
+		if _hb_retriggers > 0:
+			score -= float(_hb_retriggers) * 5.0
+		if _recover_overshoot_deg > 18.0:
+			score -= (_recover_overshoot_deg - 18.0) * 0.5
+		score = clampf(score, 0.0, 100.0)
 	else:
-		# Drift scenarios: reward sustained clean drift, sweet-spot angle (~26-30 deg),
-		# low wobble, tight path tracking, clean recovery, and zero spinouts / front washout.
+		# Corner / chicane drift scenarios
 		var s_sustain: float = clampf(sustain_ratio, 0.0, 1.0) * 35.0
 		var s_angle: float = clampf(1.0 - absf(avg_slip - target_slip_deg) / 18.0, 0.0, 1.0) * 18.0 if not _slip_samples.is_empty() else 0.0
 		var s_smooth: float = clampf(1.0 - std_slip / 14.0, 0.0, 1.0) * 14.0 if not _slip_samples.is_empty() else 0.0
@@ -639,7 +707,6 @@ func _finalize_metrics() -> void:
 		if _recover_overshoot_deg > 18.0:
 			score -= (_recover_overshoot_deg - 18.0) * 0.5
 		if scenario == "chicane_lr":
-			# Bonus/requirement for both left AND right drifts
 			if _chicane_left_drift_time < 0.8 or _chicane_right_drift_time < 0.8:
 				score *= 0.55
 		score = clampf(score, 0.0, 100.0)
@@ -658,6 +725,14 @@ func _finalize_metrics() -> void:
 		"slip_std_deg": std_slip,
 		"max_slip_deg": _max_slip_deg,
 		"avg_radius_err_m": avg_rad_err,
+		"max_radius_err_m": _max_radius_err,
+		"min_dist_m": _min_dist if _min_dist < 900.0 else 0.0,
+		"max_dist_m": _max_dist,
+		"orbit_deg": orbit_deg,
+		"avg_steer": avg_steer,
+		"countersteer_ratio": countersteer_ratio,
+		"avg_throttle": avg_throttle,
+		"throttle_std": std_throttle,
 		"avg_speed_mps": avg_spd,
 		"entry_speed_mps": _entry_speed_actual,
 		"exit_speed_mps": _exit_speed_actual,

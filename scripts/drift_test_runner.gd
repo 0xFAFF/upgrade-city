@@ -174,7 +174,13 @@ func _print_summary_and_quit() -> void:
 					int(r["hb_retriggers"]),
 					"YES" if bool(r["spun_out"]) else "no",
 				])
-				if scen == "chicane_lr":
+				if scen in ["skidpad_r24", "power_slide"]:
+					print("      orbit=%.0f° | dist=%.1f..%.1fm (maxErr=%.1fm) | steer=%.2f (counter=%.0f%%) | throt=%.2f±%.2f" % [
+						float(r["orbit_deg"]), float(r["min_dist_m"]), float(r["max_dist_m"]), float(r["max_radius_err_m"]),
+						float(r["avg_steer"]), float(r["countersteer_ratio"]) * 100.0,
+						float(r["avg_throttle"]), float(r["throttle_std"])
+					])
+				elif scen == "chicane_lr":
 					print("      chicane details: left=%.2fs, right=%.2fs, switch=%.2fs" % [
 						float(r["chicane_left_s"]), float(r["chicane_right_s"]), float(r["chicane_trans_s"])
 					])
