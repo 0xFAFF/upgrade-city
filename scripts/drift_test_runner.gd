@@ -6,12 +6,15 @@ extends Node3D
 ## Optional args:
 ##   --vehicle=hatchback|truck|racecar|all
 ##   --surface=asphalt|dirt
-##   --scenarios=skidpad_r24,corner_90,chicane_lr,power_slide,high_speed_weave
+##   --scenarios=skidpad_r16,skidpad_r24,skidpad_r34,skidpad_radius_shift,corner_90,chicane_lr,power_slide,high_speed_weave
 ##   --override=key1:val1,key2:val2
 ##   --json
 
 const DEFAULT_SCENARIOS: Array[String] = [
+	"skidpad_r16",
 	"skidpad_r24",
+	"skidpad_r34",
+	"skidpad_radius_shift",
 	"corner_90",
 	"chicane_lr",
 	"power_slide",
@@ -174,9 +177,16 @@ func _print_summary_and_quit() -> void:
 					int(r["hb_retriggers"]),
 					"YES" if bool(r["spun_out"]) else "no",
 				])
-				if scen in ["skidpad_r24", "power_slide"]:
+				if scen in ["skidpad_r16", "skidpad_r24", "skidpad_r34", "power_slide"]:
 					print("      orbit=%.0f° | dist=%.1f..%.1fm (maxErr=%.1fm) | steer=%.2f (counter=%.0f%%) | throt=%.2f±%.2f" % [
 						float(r["orbit_deg"]), float(r["min_dist_m"]), float(r["max_dist_m"]), float(r["max_radius_err_m"]),
+						float(r["avg_steer"]), float(r["countersteer_ratio"]) * 100.0,
+						float(r["avg_throttle"]), float(r["throttle_std"])
+					])
+				elif scen == "skidpad_radius_shift":
+					print("      orbit=%.0f° | dist=%.1f..%.1fm | settledErr=%.1fm | targets=%d/%d | steer=%.2f (counter=%.0f%%) | throt=%.2f±%.2f" % [
+						float(r["orbit_deg"]), float(r["min_dist_m"]), float(r["max_dist_m"]),
+						float(r["settled_radius_err_m"]), int(r["radius_hits"]), int(r["radius_total"]),
 						float(r["avg_steer"]), float(r["countersteer_ratio"]) * 100.0,
 						float(r["avg_throttle"]), float(r["throttle_std"])
 					])

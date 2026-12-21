@@ -141,9 +141,13 @@ func _setup_environment() -> void:
 func _physics_process(delta: float) -> void:
 	if _ai_demo_active and _ai_driver != null:
 		_ai_driver.step(car, delta)
+		var new_r: float = _ai_driver.pop_radius_announcement()
+		if new_r > 0.0:
+			var tag: String = "Tight" if new_r <= 18.0 else ("Wide" if new_r >= 30.0 else "Mid")
+			hud.push_popup("AI Drift Target: %.0fm (%s)" % [new_r, tag], Color(0.35, 0.95, 1.0))
 		if _ai_driver.finished:
-			_ai_driver.start_scenario(car, "skidpad_r24", Vector3(364.0, 0.0, 0.0))
-			_ai_driver.sustain_duration = 9999.0
+			_ai_driver.start_scenario(car, "skidpad_radius_shift", Vector3(364.0, 0.0, 0.0))
+			_ai_driver.enable_schedule_loop()
 
 
 func toggle_ai_drift_demo() -> void:
@@ -151,12 +155,12 @@ func toggle_ai_drift_demo() -> void:
 	if _ai_demo_active:
 		if _ai_driver == null:
 			_ai_driver = DriftAIDriver.new()
-		_ai_driver.start_scenario(car, "skidpad_r24", Vector3(364.0, 0.0, 0.0))
-		_ai_driver.sustain_duration = 9999.0
+		_ai_driver.start_scenario(car, "skidpad_radius_shift", Vector3(364.0, 0.0, 0.0))
+		_ai_driver.enable_schedule_loop()
 		car.show_force_debug = true
 		tuning_panel.set_force_viz_state(true)
 		tuning_panel.set_ai_demo_state(true)
-		hud.push_popup("AI Drift Demo ON (Skidpad) — Tune live with [T], stop with [F6]", Color(0.35, 0.95, 1.0))
+		hud.push_popup("AI Drift Demo ON (16m / 24m / 34m Radius Shift) — Tune [T], stop [F6]", Color(0.35, 0.95, 1.0))
 	else:
 		car.ai_control_enabled = false
 		car.ai_throttle = 0.0
